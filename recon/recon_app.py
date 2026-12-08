@@ -40,6 +40,7 @@ CYAN_FILL   = "C4E6F3"   # Pastel Cyan         → MATCHED_BY_ID
 RED_FILL    = "FCD3C1"   # Pastel Red          → OVERPAID_INACTIVE
 ORANGE_FILL = "FDD6BB"   # Pastel Orange       → WRONG_AMOUNT
 YELLOW_FILL = "FFF5C0"   # Pastel Yellow       → MISSING
+CATCHUP_FILL = "E3DDF0"  # Pastel Lilac        → CATCH_UP_PAYMENT / PAID_IN_ARREARS
 
 # ── Premium-rate and EGS helpers ─────────────────────────────────────────────
 DEFAULT_PREMIUM_RATES = {2024: 227.0, 2025: 249.0, 2026: 274.0}
@@ -122,10 +123,20 @@ def normalise_pno(val) -> str:
     return s
 
 def parse_date(val):
-    """Parse a CRM date cell to a pandas Timestamp, or NaT."""
-    if pd.isna(val) or str(val).strip() == '':
+    """Parse a CRM date cell to a pandas Timestamp, or NaT.
+
+    ISO dates (2024-05-31, 2024/05/31, Excel datetimes) are read year-first.
+    Anything else is read day-first, the South African convention, so that
+    03/04/2025 is 3 April 2025 and not 4 March.
+    """
+    if val is None or (not isinstance(val, str) and pd.isna(val)):
         return pd.NaT
-    return pd.to_datetime(val, errors='coerce', dayfirst=False)
+    s = str(val).strip()
+    if s == '' or s.lower() in ('nan', 'nat', 'none', 'null'):
+        return pd.NaT
+    if re.match(r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}', s):
+        return pd.to_datetime(s.replace('/', '-'), errors='coerce')
+    return pd.to_datetime(s, errors='coerce', dayfirst=True)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  CRM loader (CSV or Excel)
@@ -338,23 +349,38 @@ TOLERANCE = 1.0  # rand tolerance for amount matching
 
 NEVER_ACTIVE = {'nottakenup', 'ntu', 'pendingincept', 'pending', 'declined',
                 'notincepted', 'quote', 'quoted'}
+# Statuses that mean the policy is no longer on cover. Used only when the CRM
+# row has no cancellation date (otherwise the date decides).
+INACTIVE_STATUSES = {'cancelled', 'canceled', 'suspended', 'lapsed', 'terminated',
+                     'inactive', 'deceased', 'resigned'}
+
+ALL_FLAGS = ['MATCHED_OK', 'MATCHED_BY_ID', 'CATCH_UP_PAYMENT', 'PAID_IN_ARREARS',
+             'WRONG_AMOUNT', 'MISSING', 'OVERPAID_INACTIVE']
 
 def _status_key(status):
     return re.sub(r'[^a-z]', '', str(status).lower())
 
 def run_reconciliation(
-    crm: pd.DataFrame, bcx: pd.DataFrame, premium_rates: dict
+    crm: pd.DataFrame, bcx: pd.DataFrame, premium_rates: dict,
+    inactive_status_without_date: bool = True,
 ) -> pd.DataFrame:
     """
-    For each policy and each billing month present in the BCX workbook:
-      - decide if the policy was active that month (inception ≤ month ≤ cancellation)
+    For each policy and each billing month present in the EGS workbook:
+      - decide if the policy was active that month (inception <= month <= cancellation)
       - expect that year's premium rate
       - match against that month's payment schedule (Personnel No, then SA ID)
       - flag MATCHED_OK / MATCHED_BY_ID / WRONG_AMOUNT / MISSING / OVERPAID_INACTIVE
+
+    Payments are offered to ACTIVE policies first, then to inactive ones. A member
+    with an old cancelled policy and a new live policy therefore has the payment
+    matched to the live policy, instead of a false OVERPAID + MISSING pair.
+
+    Finally, catch-up payments (one payment covering earlier missed months, e.g.
+    R476 = R227 + R249) are allocated to those MISSING months: the payment line is
+    flagged CATCH_UP_PAYMENT and each covered month PAID_IN_ARREARS.
     """
-    results = []
     if len(bcx) == 0:
-        return pd.DataFrame(results)
+        return pd.DataFrame([])
 
     # Billing periods, sorted ascending
     period_rows = bcx[['Period', 'PeriodLabel']].drop_duplicates()
@@ -382,10 +408,11 @@ def run_reconciliation(
     consumed = set()
 
     def claim_payment(period, pno, id_):
-        for pos in pno_idx.get((period, pno), []):
-            if pos not in consumed:
-                consumed.add(pos)
-                return pos, 'PERSONNEL_NO'
+        if pno:
+            for pos in pno_idx.get((period, pno), []):
+                if pos not in consumed:
+                    consumed.add(pos)
+                    return pos, 'PERSONNEL_NO'
         if id_ and len(id_) == 13:
             for pos in id_idx.get((period, id_), []):
                 if pos not in consumed:
@@ -393,50 +420,77 @@ def run_reconciliation(
                     return pos, 'ID_NUMBER'
         return None, None
 
-    # ── Walk every policy across every period ─────────────────────────────────
+    # ── 1. Work out every policy's activity per month ─────────────────────────
+    policies = []
     for _, crm_row in crm.iterrows():
-        pno = crm_row['_pno']
-        id_ = crm_row['_id']
         skey = _status_key(crm_row.get('Status', ''))
-        never_active = skey in NEVER_ACTIVE
         inception = crm_row['_inception']
         cancellation = crm_row['_cancellation']
-
-        base = {
-            'PolicyNumber': crm_row.get('PolicyNumber', ''),
-            'PersonnelNo':  crm_row.get('PersonnelNo', ''),
-            'IDNumber':     crm_row.get('IDNumber', ''),
-            'MemberName':   crm_row.get('MemberName', ''),
-            'Plan':         crm_row.get('Plan', ''),
-            'Status':       crm_row.get('Status', ''),
-            'InceptionDate':    '' if pd.isna(inception) else inception.strftime('%Y-%m-%d'),
-            'CancellationDate': '' if pd.isna(cancellation) else cancellation.strftime('%Y-%m-%d'),
-        }
-
+        never_active = skey in NEVER_ACTIVE
+        check = ''
+        status_says_inactive = (inactive_status_without_date and pd.isna(cancellation)
+                                and skey in INACTIVE_STATUSES)
+        if status_says_inactive:
+            check = (f"Status is {crm_row.get('Status', '')} but the CRM has no cancellation date; "
+                     "treated as not active. Please add the cancellation date.")
+        elif pd.isna(inception) and not never_active:
+            check = 'No inception date in the CRM; treated as not active.'
+        active = {}
         for p in periods:
-            start, end, year = period_bounds[p]
-            # Active if incepted on/before month-end and not cancelled before month-start
-            active = (
+            start, end, _ = period_bounds[p]
+            active[p] = (
                 not never_active
+                and not status_says_inactive
                 and not pd.isna(inception)
                 and inception <= end
                 and (pd.isna(cancellation) or cancellation >= start)
             )
-            pos, match_type = claim_payment(p, pno, id_)
-            paid = amount[pos] if pos is not None else 0.0
-            expected = rate_for_year(year, premium_rates) if active else 0.0
+        policies.append({
+            'pno': crm_row['_pno'], 'id': crm_row['_id'], 'active': active, 'check': check,
+            'base': {
+                'PolicyNumber': crm_row.get('PolicyNumber', ''),
+                'PersonnelNo':  crm_row.get('PersonnelNo', ''),
+                'IDNumber':     crm_row.get('IDNumber', ''),
+                'MemberName':   crm_row.get('MemberName', ''),
+                'Plan':         crm_row.get('Plan', ''),
+                'Status':       crm_row.get('Status', ''),
+                'InceptionDate':    '' if pd.isna(inception) else inception.strftime('%Y-%m-%d'),
+                'CancellationDate': '' if pd.isna(cancellation) else cancellation.strftime('%Y-%m-%d'),
+            },
+        })
 
-            if active and pos is not None:
+    # ── 2. Claim payments: active policies first, then inactive ones ─────────
+    claims = {}   # (policy index, period) -> (pos, match_type)
+    for want_active in (True, False):
+        for i, pol in enumerate(policies):
+            for p in periods:
+                if pol['active'][p] != want_active:
+                    continue
+                pos, match_type = claim_payment(p, pol['pno'], pol['id'])
+                if pos is not None:
+                    claims[(i, p)] = (pos, match_type)
+
+    # ── 3. Build result lines ────────────────────────────────────────────────
+    results = []
+    for i, pol in enumerate(policies):
+        for p in periods:
+            _, _, year = period_bounds[p]
+            is_active = pol['active'][p]
+            pos, match_type = claims.get((i, p), (None, None))
+            paid = amount[pos] if pos is not None else 0.0
+            expected = rate_for_year(year, premium_rates) if is_active else 0.0
+
+            if is_active and pos is not None:
                 variance = round(paid - expected, 2)
                 if abs(variance) <= TOLERANCE:
                     flag = 'MATCHED_OK' if match_type == 'PERSONNEL_NO' else 'MATCHED_BY_ID'
                 else:
                     flag = 'WRONG_AMOUNT'
-            elif active and pos is None:
+            elif is_active and pos is None:
                 variance = round(-expected, 2)
                 flag = 'MISSING'
                 match_type = 'NO_MATCH'
-            elif (not active) and pos is not None:
+            elif (not is_active) and pos is not None:
                 variance = round(paid, 2)
                 flag = 'OVERPAID_INACTIVE'
             else:
@@ -444,7 +498,7 @@ def run_reconciliation(
                 continue
 
             results.append({
-                **base,
+                **pol['base'],
                 'Period': p,
                 'PeriodLabel': label_of[p],
                 'Expected_Premium': expected,
@@ -452,6 +506,8 @@ def run_reconciliation(
                 'Variance': variance,
                 'Match_Type': match_type,
                 'Flag': flag,
+                'Note': pol['check'],
+                '_policy': i,
             })
 
     # ── Payments never claimed by any policy → not found in CRM ───────────────
@@ -466,12 +522,64 @@ def run_reconciliation(
             'Expected_Premium': 0.0, 'Amount_Paid': row['Amount_Paid'],
             'Variance': round(row['Amount_Paid'], 2),
             'Match_Type': 'NO_MATCH', 'Flag': 'OVERPAID_INACTIVE',
+            'Note': 'Payment not found in the CRM (no Personnel No or ID match).',
+            '_policy': -1,
         })
 
     df = pd.DataFrame(results)
-    if len(df) > 0:
-        df = df.sort_values(['Period', 'Flag', 'MemberName']).reset_index(drop=True)
+    if len(df) == 0:
+        return df
+    df = allocate_catch_up_payments(df)
+    df = df.drop(columns=['_policy'])
+    df = df.sort_values(['Period', 'Flag', 'MemberName']).reset_index(drop=True)
     return df
+
+
+def allocate_catch_up_payments(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    A payment larger than the month's premium is often a catch-up for months the
+    employer missed (e.g. R476 = R227 Dec + R249 Jan). When the excess equals the
+    premiums of one or more of the policy's most recent earlier MISSING months
+    (within the rand tolerance), mark the payment CATCH_UP_PAYMENT and those
+    months PAID_IN_ARREARS. Amounts are not moved, so totals stay cash-accurate.
+    """
+    df = df.copy()
+    for pol, idx in df[df['_policy'] >= 0].groupby('_policy').groups.items():
+        lines = df.loc[idx].sort_values('Period')
+        for li, line in lines.iterrows():
+            if df.at[li, 'Flag'] != 'WRONG_AMOUNT':
+                continue
+            excess = round(line['Amount_Paid'] - line['Expected_Premium'], 2)
+            if excess <= TOLERANCE:
+                continue
+            earlier = [j for j in lines.index
+                       if df.at[j, 'Flag'] == 'MISSING' and df.at[j, 'Period'] < line['Period']]
+            earlier.sort(key=lambda j: df.at[j, 'Period'], reverse=True)   # most recent first
+            covered, total = [], 0.0
+            for j in earlier:
+                if total + df.at[j, 'Expected_Premium'] > excess + TOLERANCE:
+                    break
+                covered.append(j)
+                total += df.at[j, 'Expected_Premium']
+                if abs(total - excess) <= TOLERANCE:
+                    break
+            if covered and abs(total - excess) <= TOLERANCE:
+                months = ', '.join(df.at[j, 'PeriodLabel'] for j in sorted(covered, key=lambda j: df.at[j, 'Period']))
+                df.at[li, 'Flag'] = 'CATCH_UP_PAYMENT'
+                df.at[li, 'Note'] = _join_note(df.at[li, 'Note'],
+                                               f'Includes R {excess:,.2f} for missed month(s): {months}')
+                for j in covered:
+                    df.at[j, 'Flag'] = 'PAID_IN_ARREARS'
+                    df.at[j, 'Variance'] = 0.0
+                    df.at[j, 'Note'] = _join_note(df.at[j, 'Note'], f"Paid later, in {line['PeriodLabel']}")
+                # The catch-up line itself is settled once its arrears are allocated
+                df.at[li, 'Variance'] = 0.0
+    return df
+
+
+def _join_note(a, b):
+    a = '' if a is None or (isinstance(a, float) and pd.isna(a)) else str(a)
+    return f'{a} | {b}' if a else b
 
 def build_period_summary(df: pd.DataFrame) -> pd.DataFrame:
     """One row per billing month: expected, paid, arrears and flag counts."""
@@ -483,7 +591,7 @@ def build_period_summary(df: pd.DataFrame) -> pd.DataFrame:
         Paid=('Amount_Paid', 'sum'),
     ).reset_index()
     out['Arrears'] = out['Expected'] - out['Paid']
-    for flag in ['MATCHED_OK', 'MATCHED_BY_ID', 'WRONG_AMOUNT', 'MISSING', 'OVERPAID_INACTIVE']:
+    for flag in ALL_FLAGS:
         counts = df[df['Flag'] == flag].groupby('Period').size()
         out[flag] = out['Period'].map(counts).fillna(0).astype(int)
     out = out.sort_values('Period').reset_index(drop=True)
@@ -524,6 +632,8 @@ def flag_colour(flag):
         'OVERPAID_INACTIVE': RED_FILL,
         'MISSING':           YELLOW_FILL,
         'WRONG_AMOUNT':      ORANGE_FILL,
+        'CATCH_UP_PAYMENT':  CATCHUP_FILL,
+        'PAID_IN_ARREARS':   CATCHUP_FILL,
     }.get(flag, WHITE)
 
 def auto_width(ws, min_w=8, max_w=40):
@@ -610,6 +720,9 @@ def build_summary_sheet(ws, df, period_summary, egs_name):
         ('Overpaid Inactive',      len(df[df['Flag'] == 'OVERPAID_INACTIVE']), None),
         ('Missing Members',        len(df[df['Flag'] == 'MISSING']), None),
         ('Wrong Amount',           len(df[df['Flag'] == 'WRONG_AMOUNT']), None),
+        ('Catch-up Payments',      len(df[df['Flag'] == 'CATCH_UP_PAYMENT']), None),
+        ('Months Paid in Arrears', len(df[df['Flag'] == 'PAID_IN_ARREARS']), None),
+        ('Lines needing a CRM check', int((df.get('Note', pd.Series(dtype=str)).fillna('').str.contains('treated as not active')).sum()), None),
         (None, None, None),
         ('ARREARS DETAIL', None, DARK_BLUE),
         ('Overpaid (to credit)',   f"R {abs(df[df['Flag'] == 'OVERPAID_INACTIVE']['Amount_Paid'].sum()):,.0f}", None),
@@ -651,6 +764,8 @@ def build_summary_sheet(ws, df, period_summary, egs_name):
         ('OVERPAID_INACTIVE', 'Payment received for cancelled / not-active member', RED_FILL),
         ('MISSING',           'Active member with no payment that month', YELLOW_FILL),
         ('WRONG_AMOUNT',      'Matched but incorrect premium amount', ORANGE_FILL),
+        ('CATCH_UP_PAYMENT',  'Payment includes premiums for earlier missed months', CATCHUP_FILL),
+        ('PAID_IN_ARREARS',   'Missed month that was paid later by a catch-up payment', CATCHUP_FILL),
     ]
     for j, (flag, desc, fill) in enumerate(legend_data, legend_start + 1):
         ca = ws.cell(row=j, column=1, value=flag)
@@ -666,8 +781,7 @@ def write_period_sheet(ws, period_summary, egs_name):
     """By-Period sheet: expected vs paid per billing month."""
     disp = period_summary.copy()
     disp = disp.rename(columns={'PeriodLabel': 'Month'})
-    disp = disp[['Month', 'Expected', 'Paid', 'Arrears',
-                 'MATCHED_OK', 'MATCHED_BY_ID', 'WRONG_AMOUNT', 'MISSING', 'OVERPAID_INACTIVE']]
+    disp = disp[['Month', 'Expected', 'Paid', 'Arrears'] + ALL_FLAGS]
     write_sheet(ws, disp, f'{egs_name} – Monthly Comparison')
     # Totals row
     total_row = ws.max_row + 1
@@ -676,7 +790,7 @@ def write_period_sheet(ws, period_summary, egs_name):
         if col in ('Expected', 'Paid', 'Arrears'):
             ws.cell(row=total_row, column=ci).value = float(disp[col].sum())
             ws.cell(row=total_row, column=ci).number_format = '#,##0.00'
-        elif col in ('MATCHED_OK', 'MATCHED_BY_ID', 'WRONG_AMOUNT', 'MISSING', 'OVERPAID_INACTIVE'):
+        elif col in ALL_FLAGS:
             ws.cell(row=total_row, column=ci).value = int(disp[col].sum())
     for ci in range(1, len(disp.columns) + 1):
         ws.cell(row=total_row, column=ci).font = Font(bold=True, color=WHITE, name='Calibri', size=10)
@@ -685,7 +799,7 @@ def write_period_sheet(ws, period_summary, egs_name):
 
 DISPLAY_COLS = ['Period', 'PeriodLabel', 'PolicyNumber', 'PersonnelNo', 'IDNumber',
                 'MemberName', 'Plan', 'Status', 'InceptionDate', 'CancellationDate',
-                'Expected_Premium', 'Amount_Paid', 'Variance', 'Match_Type', 'Flag']
+                'Expected_Premium', 'Amount_Paid', 'Variance', 'Match_Type', 'Flag', 'Note']
 
 def export_to_excel(
     df: pd.DataFrame, period_summary: pd.DataFrame, egs_name: str
@@ -857,6 +971,11 @@ with st.sidebar:
             step=1.0, format='%.2f', key=f'premium_rate_{year}',
         )
     st.markdown('---')
+    st.markdown('### ⚙️ Options')
+    treat_status_inactive = st.checkbox(
+        'Treat Cancelled / Suspended without a cancellation date as not active',
+        value=True, help='When off, such policies count as active until the CRM date is fixed.')
+    st.markdown('---')
     st.markdown('### 🏷️ Flag Legend')
     st.markdown("""
 - 🟢 **MATCHED_OK** – Correct member, correct amount
@@ -864,6 +983,8 @@ with st.sidebar:
 - 🔴 **OVERPAID_INACTIVE** – Paid but not active that month
 - 🟡 **MISSING** – Active, no payment that month
 - 🟠 **WRONG_AMOUNT** – Matched, wrong premium
+- 🟣 **CATCH_UP_PAYMENT** – Payment also covers earlier missed months
+- 🟣 **PAID_IN_ARREARS** – Missed month paid later by a catch-up
 """)
 
 col1, col2 = st.columns(2)
@@ -886,12 +1007,17 @@ egs_name = st.text_input(
 
 st.markdown('---')
 
-if st.button('▶  Run Reconciliation', use_container_width=True):
-    if not crm_file or not bcx_file:
-        st.error('Please upload both files before running the reconciliation.')
-    elif not egs_name.strip():
-        st.error('Please enter the EGS / company name before running the reconciliation.')
-    else:
+run_clicked = st.button('▶  Run Reconciliation', use_container_width=True)
+if run_clicked:
+    st.session_state.pop('recon', None)
+if run_clicked or 'recon' in st.session_state:
+    if run_clicked:
+        if not crm_file or not bcx_file:
+            st.error('Please upload both files before running the reconciliation.')
+            st.stop()
+        if not egs_name.strip():
+            st.error('Please enter the EGS / company name before running the reconciliation.')
+            st.stop()
         with st.spinner('Loading CRM data...'):
             try:
                 crm_df = load_crm(crm_file)
@@ -927,7 +1053,8 @@ if st.button('▶  Run Reconciliation', use_container_width=True):
 
         with st.spinner('Reconciling every member against every month...'):
             try:
-                result_df = run_reconciliation(crm_df, bcx_df, premium_rates)
+                result_df = run_reconciliation(crm_df, bcx_df, premium_rates,
+                                               inactive_status_without_date=treat_status_inactive)
                 st.success(f'Reconciliation complete: {len(result_df):,} member-month lines')
             except Exception as e:
                 st.error(f'Error during reconciliation: {e}')
@@ -938,85 +1065,91 @@ if st.button('▶  Run Reconciliation', use_container_width=True):
             st.stop()
 
         period_summary = build_period_summary(result_df)
+        st.session_state['recon'] = (result_df, period_summary, egs_name)
+    else:
+        # Streamlit re-runs the script when Download is clicked; keep showing the last run.
+        result_df, period_summary, egs_name = st.session_state['recon']
+        st.caption('Showing the last reconciliation run. Click Run Reconciliation to start a new one.')
 
-        # ── KPI metrics ───────────────────────────────────────────────────────
-        st.markdown(f'### 📊 {egs_name} Results Summary (all months)')
-        total_expected = result_df['Expected_Premium'].sum()
-        total_paid     = result_df['Amount_Paid'].sum()
-        net_arrears    = total_expected - total_paid
+    # ── KPI metrics ───────────────────────────────────────────────────────
+    st.markdown(f'### 📊 {egs_name} Results Summary (all months)')
+    total_expected = result_df['Expected_Premium'].sum()
+    total_paid     = result_df['Amount_Paid'].sum()
+    net_arrears    = total_expected - total_paid
 
-        c1, c2, c3, c4, c5 = st.columns(5)
-        c1.markdown(f'<div class="metric-card"><div class="metric-value">R {total_expected:,.0f}</div><div class="metric-label">Total Expected</div></div>', unsafe_allow_html=True)
-        c2.markdown(f'<div class="metric-card"><div class="metric-value">R {total_paid:,.0f}</div><div class="metric-label">Total Paid</div></div>', unsafe_allow_html=True)
-        c3.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#E1140A">R {net_arrears:,.0f}</div><div class="metric-label">Net Arrears</div></div>', unsafe_allow_html=True)
-        match_ok = len(result_df[result_df['Flag'].isin(['MATCHED_OK', 'MATCHED_BY_ID'])])
-        c4.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#008330">{match_ok:,}</div><div class="metric-label">Matched OK</div></div>', unsafe_allow_html=True)
-        missing_n = len(result_df[result_df['Flag'] == 'MISSING'])
-        c5.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#CF9112">{missing_n:,}</div><div class="metric-label">Missing (member-months)</div></div>', unsafe_allow_html=True)
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.markdown(f'<div class="metric-card"><div class="metric-value">R {total_expected:,.0f}</div><div class="metric-label">Total Expected</div></div>', unsafe_allow_html=True)
+    c2.markdown(f'<div class="metric-card"><div class="metric-value">R {total_paid:,.0f}</div><div class="metric-label">Total Paid</div></div>', unsafe_allow_html=True)
+    c3.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#E1140A">R {net_arrears:,.0f}</div><div class="metric-label">Net Arrears</div></div>', unsafe_allow_html=True)
+    match_ok = len(result_df[result_df['Flag'].isin(['MATCHED_OK', 'MATCHED_BY_ID'])])
+    c4.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#008330">{match_ok:,}</div><div class="metric-label">Matched OK</div></div>', unsafe_allow_html=True)
+    missing_n = len(result_df[result_df['Flag'] == 'MISSING'])
+    c5.markdown(f'<div class="metric-card"><div class="metric-value" style="color:#CF9112">{missing_n:,}</div><div class="metric-label">Missing (member-months)</div></div>', unsafe_allow_html=True)
 
-        st.markdown('')
-        flag_counts = result_df['Flag'].value_counts()
-        st.markdown('#### Flag Breakdown')
-        fc = st.columns(5)
-        for col_ui, flag, label in [
-            (fc[0], 'MATCHED_OK', '🟢 Matched OK'),
-            (fc[1], 'MATCHED_BY_ID', '🔵 Matched by ID'),
-            (fc[2], 'OVERPAID_INACTIVE', '🔴 Overpaid Inactive'),
-            (fc[3], 'MISSING', '🟡 Missing'),
-            (fc[4], 'WRONG_AMOUNT', '🟠 Wrong Amount'),
-        ]:
-            col_ui.metric(label, int(flag_counts.get(flag, 0)))
+    st.markdown('')
+    flag_counts = result_df['Flag'].value_counts()
+    st.markdown('#### Flag Breakdown')
+    fc = st.columns(7)
+    for col_ui, flag, label in [
+        (fc[0], 'MATCHED_OK', '🟢 Matched OK'),
+        (fc[1], 'MATCHED_BY_ID', '🔵 Matched by ID'),
+        (fc[2], 'OVERPAID_INACTIVE', '🔴 Overpaid Inactive'),
+        (fc[3], 'MISSING', '🟡 Missing'),
+        (fc[4], 'WRONG_AMOUNT', '🟠 Wrong Amount'),
+        (fc[5], 'CATCH_UP_PAYMENT', '🟣 Catch-up Payment'),
+        (fc[6], 'PAID_IN_ARREARS', '🟣 Paid in Arrears'),
+    ]:
+        col_ui.metric(label, int(flag_counts.get(flag, 0)))
 
-        st.markdown('---')
+    st.markdown('---')
 
-        # ── Per-month breakdown (answers the ~R100k/month sanity check) ────────
-        st.markdown(f'### 📅 {egs_name} – By Billing Month')
-        pretty = period_summary.copy()
-        pretty = pretty.rename(columns={'PeriodLabel': 'Month'})
-        show_cols = ['Month', 'Expected', 'Paid', 'Arrears', 'MATCHED_OK',
-                     'MATCHED_BY_ID', 'WRONG_AMOUNT', 'MISSING', 'OVERPAID_INACTIVE']
-        st.dataframe(pretty[show_cols].style.format(
-            {'Expected': 'R {:,.0f}', 'Paid': 'R {:,.0f}', 'Arrears': 'R {:,.0f}'}),
-            use_container_width=True, height=min(60 + 35 * len(pretty), 460))
+    # ── Per-month breakdown (answers the ~R100k/month sanity check) ────────
+    st.markdown(f'### 📅 {egs_name} – By Billing Month')
+    pretty = period_summary.copy()
+    pretty = pretty.rename(columns={'PeriodLabel': 'Month'})
+    show_cols = ['Month', 'Expected', 'Paid', 'Arrears'] + ALL_FLAGS
+    st.dataframe(pretty[show_cols].style.format(
+        {'Expected': 'R {:,.0f}', 'Paid': 'R {:,.0f}', 'Arrears': 'R {:,.0f}'}),
+        use_container_width=True, height=min(60 + 35 * len(pretty), 460))
 
-        st.markdown('---')
+    st.markdown('---')
 
-        # ── Detail tabs ────────────────────────────────────────────────────────
-        tab1, tab2, tab3, tab4 = st.tabs(
-            ['📋 Full Detail', '⚠️ Discrepancies', '🔴 Overpaid Inactive', '🟡 Missing Members'])
-        ui_cols = [c for c in ['PeriodLabel', 'PolicyNumber', 'PersonnelNo', 'MemberName',
-                               'Status', 'InceptionDate', 'CancellationDate',
-                               'Expected_Premium', 'Amount_Paid', 'Variance', 'Match_Type', 'Flag']
-                   if c in result_df.columns]
-        with tab1:
-            st.dataframe(result_df[ui_cols], use_container_width=True, height=420)
-        with tab2:
-            disc = result_df[result_df['Flag'].isin(['OVERPAID_INACTIVE', 'WRONG_AMOUNT'])]
-            st.dataframe(disc[ui_cols], use_container_width=True, height=420)
-            if len(disc):
-                st.info(f'{len(disc):,} lines | Total variance: R {disc["Variance"].sum():,.2f}')
-        with tab3:
-            oi = result_df[result_df['Flag'] == 'OVERPAID_INACTIVE']
-            st.dataframe(oi[ui_cols], use_container_width=True, height=420)
-            if len(oi):
-                st.info(f'{len(oi):,} lines | Total overpaid: R {oi["Amount_Paid"].sum():,.2f}')
-        with tab4:
-            miss = result_df[result_df['Flag'] == 'MISSING']
-            st.dataframe(miss[ui_cols], use_container_width=True, height=420)
-            if len(miss):
-                st.info(f'{len(miss):,} lines | Total outstanding: R {miss["Expected_Premium"].sum():,.2f}')
+    # ── Detail tabs ────────────────────────────────────────────────────────
+    tab1, tab2, tab3, tab4 = st.tabs(
+        ['📋 Full Detail', '⚠️ Discrepancies', '🔴 Overpaid Inactive', '🟡 Missing Members'])
+    ui_cols = [c for c in ['PeriodLabel', 'PolicyNumber', 'PersonnelNo', 'MemberName',
+                           'Status', 'InceptionDate', 'CancellationDate',
+                           'Expected_Premium', 'Amount_Paid', 'Variance', 'Match_Type', 'Flag', 'Note']
+               if c in result_df.columns]
+    with tab1:
+        st.dataframe(result_df[ui_cols], use_container_width=True, height=420)
+    with tab2:
+        disc = result_df[result_df['Flag'].isin(['OVERPAID_INACTIVE', 'WRONG_AMOUNT'])]
+        st.dataframe(disc[ui_cols], use_container_width=True, height=420)
+        if len(disc):
+            st.info(f'{len(disc):,} lines | Total variance: R {disc["Variance"].sum():,.2f}')
+    with tab3:
+        oi = result_df[result_df['Flag'] == 'OVERPAID_INACTIVE']
+        st.dataframe(oi[ui_cols], use_container_width=True, height=420)
+        if len(oi):
+            st.info(f'{len(oi):,} lines | Total overpaid: R {oi["Amount_Paid"].sum():,.2f}')
+    with tab4:
+        miss = result_df[result_df['Flag'] == 'MISSING']
+        st.dataframe(miss[ui_cols], use_container_width=True, height=420)
+        if len(miss):
+            st.info(f'{len(miss):,} lines | Total outstanding: R {miss["Expected_Premium"].sum():,.2f}')
 
-        st.markdown('---')
-        st.markdown('### 💾 Download Results')
-        with st.spinner('Generating formatted Excel workbook...'):
-            excel_bytes = export_to_excel(result_df, period_summary, egs_name)
-        st.download_button(
-            label='⬇  Download Stratum Billings Recon Results (Excel)',
-            data=excel_bytes,
-            file_name=f'{re.sub(r"[^A-Za-z0-9_-]+", "_", egs_name).strip("_")}_Stratum_Billings_Recon_Results.xlsx',
-            mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            use_container_width=True,
-        )
+    st.markdown('---')
+    st.markdown('### 💾 Download Results')
+    with st.spinner('Generating formatted Excel workbook...'):
+        excel_bytes = export_to_excel(result_df, period_summary, egs_name)
+    st.download_button(
+        label='⬇  Download Stratum Billings Recon Results (Excel)',
+        data=excel_bytes,
+        file_name=f'{re.sub(r"[^A-Za-z0-9_-]+", "_", egs_name).strip("_")}_Stratum_Billings_Recon_Results.xlsx',
+        mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        use_container_width=True,
+    )
 
 else:
     st.info('👆 Upload both files above, then click **Run Reconciliation** to begin.')

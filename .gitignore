@@ -1,0 +1,14 @@
+# Never commit member or billing data (POPIA)
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.eml
+# Build outputs
+build/
+build_env/
+dist/
+*.zip
+__pycache__/
+*.pyc
+dashboard/BOCC Dashboard*.html

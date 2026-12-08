@@ -13,7 +13,9 @@ HERE        = os.path.dirname(os.path.abspath(__file__))
 RELEASE     = sys.argv[1] if len(sys.argv) > 1 else "December 2026"
 OUTPUT_PATH = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, f"BOCC Dashboard - {RELEASE}.html")
 XLSX_JS_URL = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
-LOGO_PATH   = os.path.join(HERE, "Billings Operations Control Centre", "assets", "stratum-logo.svg")
+LOGO_PATH   = next((p for p in (os.path.join(HERE, "assets", "stratum-logo.svg"),
+                                os.path.join(HERE, "Billings Operations Control Centre", "assets", "stratum-logo.svg"))
+                    if os.path.exists(p)), "")
 
 # ── SheetJS ──────────────────────────────────────────────────────────────────
 # Prefer the vendored copy (vendor/xlsx.full.min.js) so builds work offline and

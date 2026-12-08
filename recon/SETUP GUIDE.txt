@@ -99,6 +99,8 @@ COLOUR KEY IN OUTPUT
   RED    - Overpaid Inactive (paid for cancelled member)
   YELLOW - Missing Members (active, no payment)
   ORANGE - Wrong Amount (matched but wrong premium)
+  LILAC  - Catch-up Payment (payment also covers earlier missed
+           months) and Paid in Arrears (missed month paid later)
 
 
 UNDERSTANDING THE MATCHING PROCESS
