@@ -51,6 +51,13 @@ except Exception:
 script_block = (f"<script>\n{xlsx_js}\n</script>" if xlsx_js
                 else '<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>')
 
+# ── Team layer (notes, changes, trackers) – plain files injected as-is ─────────
+def _src(name):
+    with open(os.path.join(HERE, "src", name), encoding="utf-8") as f:
+        return f.read()
+team_css, team_js = _src("team.css"), _src("team.js")
+team_html, team_changes_html = _src("team.html"), _src("team_changes.html")
+
 # ── HTML ─────────────────────────────────────────────────────────────────────
 HTML = f"""<!DOCTYPE html>
 <html lang="en">
@@ -229,6 +236,7 @@ tbody tr:hover{{background:#fafafa;}}
   .kpi-grid{{grid-template-columns:repeat(2,1fr);}}
   .upload-row{{grid-template-columns:1fr;}}
 }}
+{team_css}
 </style>
 </head>
 <body>
@@ -289,12 +297,14 @@ tbody tr:hover{{background:#fafafa;}}
   <div class="kpi c"><div class="kpi-lbl">Critical Provisionals</div><div class="kpi-val" id="k-critical">—</div><div class="kpi-sub">provisional and final dates passed</div></div>
   <div class="kpi g"><div class="kpi-lbl">Provisionals Released</div><div class="kpi-val" id="k-provsent">—</div><div class="kpi-sub">released or completed manually</div></div>
   <div class="kpi a"><div class="kpi-lbl">Provisional Manual</div> <div class="kpi-val" id="k-manual">—</div><div class="kpi-sub">manual provisional billing</div></div>
-  <div class="kpi a"><div class="kpi-lbl">OWLS Issues</div>      <div class="kpi-val" id="k-owls">—</div>  <div class="kpi-sub">OWLS note flagged (col M)</div></div>
+  <div class="kpi a"><div class="kpi-lbl">OWLS Issues</div>      <div class="kpi-val" id="k-owls">—</div>  <div class="kpi-sub">OWLS mentioned (system issues)</div></div>
   <div class="kpi r"><div class="kpi-lbl">Final Overdue</div>    <div class="kpi-val" id="k-final">—</div> <div class="kpi-sub">not sent · final date (col G) passed</div></div>
   <div class="kpi g"><div class="kpi-lbl">Finals Released</div>  <div class="kpi-val" id="k-finsent">—</div><div class="kpi-sub">released or completed manually</div></div>
   <div class="kpi r"><div class="kpi-lbl">High-Risk Bal</div>    <div class="kpi-val" id="k-high">—</div>  <div class="kpi-sub">owing or in credit &ge; 50% of premium</div></div>
   <div class="kpi">  <div class="kpi-lbl">Net Outstanding</div>  <div class="kpi-val" id="k-netout">—</div><div class="kpi-sub">all matched groups</div></div>
 </div>
+
+{team_changes_html}
 
 <!-- Row 1: Workload + Immediate Actions -->
 <div class="sec">
@@ -431,7 +441,9 @@ tbody tr:hover{{background:#fafafa;}}
   </div>
 </div>
 
-<div class="footer">Stratum Benefits &nbsp;·&nbsp; Billing Operations Control Centre &nbsp;·&nbsp; Provisional billings (col E) &amp; final invoices (col G) tracked separately &nbsp;·&nbsp; Balance risk is % of premium</div>
+{team_html}
+
+<div class="footer">Stratum Benefits &nbsp;·&nbsp; Billing Operations Control Centre (December 2026) &nbsp;·&nbsp; Provisional billings (col E) &amp; final invoices (col G) tracked separately &nbsp;·&nbsp; Balance risk is % of premium</div>
 
 <script>
 // ══════════════════════════════════════════════════════════════════
@@ -1049,7 +1061,7 @@ function renderActions(joined) {{
       if(g.hasOwls)      flags.push('<span class="tag a">OWLS</span>');
       if(g.isHighRisk)   flags.push('<span class="tag r">High balance</span>');
       const rc = g.isHighRisk ? 'row-r' : g.provOverdue||g.finalOverdue ? 'row-a' : '';
-      return `<tr class="${{rc}}">
+      return `<tr class="${{rc}}" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}">
         <td><strong>${{esc(g.name)}}</strong><br><small style="color:var(--muted)">${{esc(g.id)}}</small></td>
         <td>${{esc(g.specialist||'—')}}</td>
         <td><span class="badge ${{statusBadge(g.provStatus)}}" title="${{esc(g.provRule||'')}}">${{esc(g.provStatus||'—')}}</span></td>
@@ -1178,7 +1190,7 @@ function renderOverdueTable(elId, arr, joined, stream) {{
       if(hi)          flags.push('<span class="tag r">High Bal</span>');
       if(s && s.status==='Check') flags.push('<span class="tag a" title="'+esc(s.rule)+'">Check release text</span>');
       const rc = hi?'row-r':'row-a';
-      return `<tr class="${{rc}}">
+      return `<tr class="${{rc}}" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}">
         <td title="${{esc(s?.rule||'')}}"><strong>${{esc(g.name)}}</strong><br><small style="color:var(--muted)">${{esc(g.id)}}</small></td>
         <td>${{esc(g.specialist||'—')}}</td>
         <td class="num">${{due}}</td>
@@ -1200,7 +1212,7 @@ function renderCriticalProvisionals(tArr, joined) {{
   box.innerHTML=`<table><thead><tr><th>Group</th><th>Internal Account Manager</th>
     <th class="num">Provisional Date</th><th class="num">Final Date</th>
     <th class="num">Outstanding</th><th>Notes</th></tr></thead><tbody>
-    ${{data.map(g=>`<tr class="row-r"><td><strong>${{esc(g.name)}}</strong><br><small>${{esc(g.id)}}</small></td>
+    ${{data.map(g=>`<tr class="row-r" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}"><td><strong>${{esc(g.name)}}</strong><br><small>${{esc(g.id)}}</small></td>
       <td>${{esc(g.accountManager||g.specialist||'—')}}</td>
       <td class="num">${{g.prov?.dueDay||'—'}}</td><td class="num">${{g.final?.dueDay||'—'}}</td>
       <td class="num"><strong>${{currFull(outOf(g.id))}}</strong></td><td>${{esc(g.prov?.notes||g.notes||'')}}</td></tr>`).join('')}}
@@ -1308,7 +1320,7 @@ function renderGBStable(data) {{
     const risk=riskLevel(g), riskLbl=riskOf(g);
     const rb = risk==='Critical'?'b-r':risk==='High'?'b-r':risk==='Medium'?'b-a':risk==='Review'?'b-a':'b-g';
     const rc = risk==='Critical'||risk==='High'?'row-r':risk==='Medium'?'row-a':'';
-    return `<tr class="${{rc}}">
+    return `<tr class="${{rc}}" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}">
       <td>${{esc(g.id||'—')}}</td>
       <td>${{esc(g.name||'—')}}</td>
       <td>${{esc(g.accountManager||'Not available on tracker')}}</td>
@@ -1334,7 +1346,7 @@ function renderGBSLiveTable(data) {{
   const rows=data.map(g=>{{
     const risk=riskLevel(g), riskLbl=riskOf(g), rb=risk==='Critical'||risk==='High'?'b-r':risk==='Medium'||risk==='Review'?'b-a':'b-g';
     const rc=risk==='Critical'||risk==='High'?'row-r':risk==='Medium'?'row-a':'';
-    return `<tr class="${{rc}}"><td>${{esc(g.id||'—')}}</td><td>${{esc(g.name||'—')}}</td>
+    return `<tr class="${{rc}}" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}"><td>${{esc(g.id||'—')}}</td><td>${{esc(g.name||'—')}}</td>
       <td>${{esc(g.accountManager||'Not available on tracker')}}</td><td class="num">${{fmt(g.live)}}</td>
       <td class="num">${{fmt(g.cancelled)}}</td><td class="num" title="${{esc(otherStatusText(g))}}">${{fmt(g.pending||0)}}</td><td class="num">${{fmt(g.total??g.live+g.cancelled)}}</td><td class="num">${{currFull(g.premium)}}</td>
       <td class="num"><strong>${{currFull(g.outstanding)}}</strong></td><td class="num">${{riskPct(g)}}</td>
@@ -1363,7 +1375,7 @@ function renderOwlsOnly() {{
       const risk=riskLevel(g), riskLbl=riskOf(g);
       const rb=risk==='Critical'||risk==='High'?'b-r':risk==='Medium'?'b-a':'b-g';
       const rc=risk==='Critical'||risk==='High'?'row-r':risk==='Medium'?'row-a':'';
-      return `<tr class="${{rc}}">
+      return `<tr class="${{rc}}" data-gid="${{esc(g.id||'')}}" data-gname="${{esc(g.name||'')}}">
         <td>${{esc(g.id||'—')}}</td>
         <td>${{esc(g.name||'—')}}</td>
         <td>${{esc(g.accountManager||'Not available on tracker')}}</td>
@@ -1455,47 +1467,47 @@ function downloadReports(filename,reports) {{
 function actionsReport() {{
   const data=ST.exp_actions||[];
   return makeReport('Immediate Actions','Immediate Action List',
-    ['Group','Group ID','Internal Account Manager','Provisional Status','Outstanding','Flags','Notes'],
+    ['Group','Group ID','Internal Account Manager','Provisional Status','Outstanding','Flags','Tracker Notes','Notes'],
     data.map(g=>{{
       const flags=[]; if(g.provOverdue)flags.push('Prov overdue'); if(g.finalOverdue)flags.push('Final overdue');
       if(g.isManual)flags.push('Manual'); if(g.hasOwls)flags.push('OWLS'); if(g.isHighRisk)flags.push('High balance');
-      return [g.name,g.id,g.accountManager||g.specialist||'',g.provStatus||'',outById(g.id),flags.join(', '),g.notes||''];
+      return [g.name,g.id,g.accountManager||g.specialist||'',g.provStatus||'',outById(g.id),flags.join(', '),g.notes||'',teamNote(g.id)];
     }}));
 }}
 
 function overdueReport(arr,stream,title,dueLabel,sheetName) {{
   return makeReport(sheetName,title,
-    ['Group','Group ID','Internal Account Manager',dueLabel,'Outstanding','Manual','OWLS','Status','Rule Applied','Notes'],
+    ['Group','Group ID','Internal Account Manager',dueLabel,'Outstanding','Manual','OWLS','Status','Rule Applied','Tracker Notes','Notes'],
     (arr||[]).map(g=>{{ const s=stream==='final'?g.final:g.prov;
-      return [g.name,g.id,g.accountManager||g.specialist||'',s?.dueDay||'',outById(g.id),g.isManual?'Yes':'',g.hasOwls?'Yes':'',s?.status||'',s?.rule||'',s?.notes||g.notes||''];
+      return [g.name,g.id,g.accountManager||g.specialist||'',s?.dueDay||'',outById(g.id),g.isManual?'Yes':'',g.hasOwls?'Yes':'',s?.status||'',s?.rule||'',s?.notes||g.notes||'',teamNote(g.id)];
     }}));
 }}
 
 function criticalReport() {{
   return makeReport('Critical Provisionals','Critical Provisionals',
-    ['Group','Group ID','Internal Account Manager','Provisional Date','Final Date','Outstanding','Rule Applied','Notes'],
-    (ST.exp_critical||[]).map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.prov?.dueDay||'',g.final?.dueDay||'',outById(g.id),g.prov?.rule||'',g.prov?.notes||g.notes||'']));
+    ['Group','Group ID','Internal Account Manager','Provisional Date','Final Date','Outstanding','Rule Applied','Tracker Notes','Notes'],
+    (ST.exp_critical||[]).map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.prov?.dueDay||'',g.final?.dueDay||'',outById(g.id),g.prov?.rule||'',g.prov?.notes||g.notes||'',teamNote(g.id)]));
 }}
 
 function provisionalsReleasedReport() {{
   const data=ST.tracker?[...ST.tracker.values()].filter(g=>g.provSent):[];
   return makeReport('Provisionals Released','Provisionals Released',
-    ['Group','Group ID','Internal Account Manager','Provisional Date','Status','Release Detail','Rule Applied','OWLS','Notes'],
-    data.map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.prov?.dueDay||'',g.provStatus||'',g.prov?.release||'',g.prov?.rule||'',g.prov?.owls?'Yes':'',g.prov?.notes||g.notes||'']));
+    ['Group','Group ID','Internal Account Manager','Provisional Date','Status','Release Detail','Rule Applied','OWLS','Tracker Notes','Notes'],
+    data.map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.prov?.dueDay||'',g.provStatus||'',g.prov?.release||'',g.prov?.rule||'',g.prov?.owls?'Yes':'',g.prov?.notes||g.notes||'',teamNote(g.id)]));
 }}
 
 function finalsReleasedReport() {{
   const data=ST.tracker?[...ST.tracker.values()].filter(g=>g.finalSent):[];
   return makeReport('Finals Released','Finals Released',
-    ['Group','Group ID','Internal Account Manager','Final Date','Status','Release Detail','Rule Applied','OWLS','Notes'],
-    data.map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.final?.dueDay||'',g.finalStatus||'',g.final?.release||'',g.final?.rule||'',g.final?.owls?'Yes':'',g.final?.notes||g.notes||'']));
+    ['Group','Group ID','Internal Account Manager','Final Date','Status','Release Detail','Rule Applied','OWLS','Tracker Notes','Notes'],
+    data.map(g=>[g.name,g.id,g.accountManager||g.specialist||'',g.final?.dueDay||'',g.finalStatus||'',g.final?.release||'',g.final?.rule||'',g.final?.owls?'Yes':'',g.final?.notes||g.notes||'',teamNote(g.id)]));
 }}
 
 function owlsOnlyReport() {{
   const data=[...(ST.owlsOnly||[])].sort((a,b)=>b.outstanding-a.outstanding);
   return makeReport('OWLS Not on Tracker','Groups in OWLS not on Billing Tracker',
     ['Group ID','Group Name','Internal Account Manager','Live','Cancelled / NTU','Total Policies','Premium','Outstanding','% of Premium','Risk','Notes'],
-    data.map(g=>[g.id,g.name,g.accountManager||'Not available on tracker',g.live,g.cancelled,g.total??g.live+g.cancelled,g.premium,g.outstanding,g.premium?g.outstanding/g.premium:'',riskOf(g),g.notes||'']));
+    data.map(g=>[g.id,g.name,g.accountManager||'Not available on tracker',g.live,g.cancelled,g.total??g.live+g.cancelled,g.premium,g.outstanding,g.premium?g.outstanding/g.premium:'',riskOf(g),teamNote(g.id)]));
 }}
 
 function otherStatusText(g) {{
@@ -1526,7 +1538,7 @@ function gbsReport(data,title,sheetName) {{
     ...PRODUCTS.flatMap(p=>[p+' Live',p+' Cancelled / NTU']),'Notes'];
   const rows=(data||[]).map(g=>[g.id,g.name,g.accountManager||'Not available on tracker',g.live,g.cancelled,otherStatusText(g),g.total??g.live+g.cancelled,
     g.premium,g.outstanding,g.premium?g.outstanding/g.premium:'',riskOf(g),
-    ...PRODUCTS.flatMap(p=>[g.products?.[p]?.live||0,g.products?.[p]?.cancelled||0]),g.notes||'']);
+    ...PRODUCTS.flatMap(p=>[g.products?.[p]?.live||0,g.products?.[p]?.cancelled||0]),teamNote(g.id)]);
   return makeReport(sheetName,title,headers,rows);
 }}
 
@@ -1582,7 +1594,7 @@ function exportAllReports(){{
     gbsReport(sortedData(ST.gbsData||[]),'Group Balance Summary (OWLS)','Group Balance Summary'),
     gbsReport([...(ST.gbsLiveData||[])].sort((a,b)=>b.outstanding-a.outstanding),'Group Balance Summary (Live Policies Only)','GBS Live Only')
   ];
-  reports.push(rulesReport());
+  reports.push(...teamReports(), rulesReport());
   downloadReports('BOCC Daily Reports '+todayStr()+'.xlsx',reports);
 }}
 
@@ -1650,6 +1662,8 @@ function hideOv(){{
   document.getElementById('prog-bar').style.width='100%';
   setTimeout(()=>document.getElementById('overlay').classList.remove('on'),250);
 }}
+
+{team_js}
 </script>
 </body>
 </html>

@@ -10,18 +10,25 @@ export function loadDashboard(htmlPath) {
   const el = () => ({ value: "", disabled: false, innerHTML: "", textContent: "", style: {}, className: "",
     classList: { add() {}, remove() {} }, addEventListener() {}, click() {} });
   const els = new Map();
-  const ctx = vm.createContext({ console, setTimeout: (f) => f(), clearTimeout() {}, Blob, URL, Date, Math, Intl,
+  const mem = {};
+  const localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
+  const ctx = vm.createContext({ console, localStorage, confirm: () => true, setTimeout: (f) => f(), clearTimeout() {}, Blob, URL, Date, Math, Intl,
     FileReader: class {}, alert: (m) => { throw new Error("alert: " + m); },
     document: { body: { appendChild() {}, removeChild() {} }, createElement: el,
-      getElementById(id) { if (!els.has(id)) els.set(id, el()); return els.get(id); } } });
+      getElementById(id) { if (!els.has(id)) els.set(id, el()); return els.get(id); },
+      querySelectorAll: () => [], addEventListener() {} } });
   ctx.window = ctx; ctx.globalThis = ctx;
   vm.runInContext(scripts[0], ctx);
-  vm.runInContext(`${scripts.at(-1)}\n;globalThis.__t={ST,parseTracker,parseOWLSxlsx,joinAndRender,riskOf,riskLevel,riskScore,dayNum:typeof dayNum!=='undefined'?dayNum:null,classifyRelease:typeof classifyRelease!=='undefined'?classifyRelease:null,trackerPeriod,rulesReport:typeof rulesReport!=='undefined'?rulesReport:null};`, ctx);
-  return { api: ctx.__t, XLSX: ctx.XLSX, els };
+  vm.runInContext(`${scripts.at(-1)}\n;globalThis.__t={ST,parseTracker,parseOWLSxlsx,joinAndRender,riskOf,riskLevel,riskScore,dayNum:typeof dayNum!=='undefined'?dayNum:null,classifyRelease:typeof classifyRelease!=='undefined'?classifyRelease:null,trackerPeriod,rulesReport:typeof rulesReport!=='undefined'?rulesReport:null,
+    getTeam:typeof TEAM!=='undefined'?()=>TEAM:null,teamReports:typeof teamReports!=='undefined'?teamReports:null,
+    trkAdd:typeof trkAdd!=='undefined'?trkAdd:null,computeChanges:typeof computeChanges!=='undefined'?computeChanges:null,
+    addOwlsFromTracker:typeof addOwlsFromTracker!=='undefined'?addOwlsFromTracker:null,saveStore:typeof saveStore!=='undefined'?saveStore:null,
+    actionsReport,overdueReport,gbsReport,parseOWLSxlsx};`, ctx);
+  return { api: ctx.__t, XLSX: ctx.XLSX, els, mem, ctx };
 }
 
 const [htmlPath, trackerPath, owlsPath] = process.argv.slice(2);
-const { api, XLSX, els } = loadDashboard(htmlPath);
+const { api, XLSX, els, mem, ctx } = loadDashboard(htmlPath);
 const C = api.classifyRelease;
 let n = 0; const t = (name, fn) => { fn(); n++; console.log("ok -", name); };
 
@@ -104,6 +111,39 @@ t("synthetic tracker end-to-end", () => {
   assert.equal(tr.get("PG5").provOverdue, false); assert.equal(tr.get("PG5").provStatus, "Annual");
   api.ST.tracker = tr; api.ST.owls = null; api.joinAndRender();
   assert.match(els.get("period-warn").innerHTML, /in the past/);
+});
+
+t("team layer: notes, changes since last load, trackers, exports", () => {
+  const hdr = ["policygroup_policygroupid","policygroup_policygroupname","policygroup_website","policygroup_internalaccountmanager",
+    "provisional billing date","x","final invoice date","x","x","policygroup_paymentmethod","x","billing released (dates only)","notes (manual","manual / owls reason"];
+  const mk = (rel, note) => { const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([hdr,
+      ["PG1","One Co","","anna","05th","","01st","","","Group Debit","",rel,"",""],
+      ["PG2","Two Co","","ben","05th","","01st","","","Group Debit","","No",note,""]]), "Provisional Billings");
+    return api.parseTracker(wb, "Billing Tracker - December 2026.xlsx"); };
+  const owls = { size: 2, get(){ return null; }, values(){ return [].values(); }, [Symbol.iterator](){ return [][Symbol.iterator](); }, byName: new Map() };
+  const T = api.getTeam();
+  // yesterday: PG1 not released
+  api.ST.tracker = mk("No", ""); api.ST.owls = owls; api.joinAndRender();
+  const today = Object.keys(T.snapshots)[0]; assert.ok(today);
+  T.snapshots["2000-01-01"] = T.snapshots[today]; delete T.snapshots[today];
+  // today: PG1 released, PG2 OWLS issue
+  api.ST.tracker = mk("Template Report Checking (StratumBillingsSummary): 2026/12/03", "Owls issues"); api.joinAndRender();
+  const c = api.computeChanges();
+  assert.equal(c.prevDay, "2000-01-01"); assert.equal(JSON.stringify(c.released.map(x => x.id)), "[\"PG1\"]");
+  // notes flow into the Notes column of exports
+  T.notes.PG2 = { note: "Called HR, waiting", owner: "ben", updated: new Date().toISOString() };
+  const ov = api.overdueReport([...api.ST.tracker.values()].filter(g => g.provOverdue), "prov", "x", "d", "s");
+  assert.equal(ov.headers.at(-1), "Notes"); assert.equal(ov.rows.find(r => r[1] === "PG2").at(-1), "Called HR, waiting");
+  // trackers
+  api.trkAdd("queries", { group: "Two Co (PG2)" }); assert.equal(T.queries.length, 1); assert.equal(T.queries[0].status, "New");
+  globalThis.alert = () => {}; ctx.alert = () => {};
+  api.addOwlsFromTracker(); assert.equal(T.owlsLog.length, 1); assert.match(T.owlsLog[0].group, /PG2/);
+  api.addOwlsFromTracker(); assert.equal(T.owlsLog.length, 1);   // no duplicates while open
+  const sheets = api.teamReports().map(r => r.sheetName);
+  assert.equal(sheets.join("|"), "Changes|Team Notes|Query Tracker|Recon Tracker|OWLS Issue Log");
+  for (const r of api.teamReports()) assert.equal(r.headers.at(-1), "Notes");
+  assert.ok(mem["bocc.team.v1"].includes("Called HR"));   // persisted
 });
 
 if (trackerPath && owlsPath) {

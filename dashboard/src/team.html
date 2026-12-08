@@ -1,0 +1,58 @@
+<!-- Team notes -->
+<div class="sec">
+  <div class="panel">
+    <div class="panel-hdr">Team Notes <span id="notes-sub"></span></div>
+    <div class="tbl-wrap" id="notes-tbl" style="max-height:300px;"></div>
+  </div>
+</div>
+
+<!-- Trackers -->
+<div class="sec">
+  <div class="panel">
+    <div class="panel-hdr">Query Tracker <span id="trk-sub-queries"></span>
+      <span class="trk-btns"><button class="btn btn-x" onclick="trkToggleClosed('queries')">Show / hide closed</button><button class="btn btn-x" onclick="trkAdd('queries')">＋ Add</button></span></div>
+    <div class="tbl-wrap" id="trk-queries" style="max-height:360px;"></div>
+  </div>
+</div>
+<div class="sec">
+  <div class="panel">
+    <div class="panel-hdr">Recon Tracker <span id="trk-sub-recons"></span>
+      <span class="trk-btns"><button class="btn btn-x" onclick="trkToggleClosed('recons')">Show / hide closed</button><button class="btn btn-x" onclick="trkAdd('recons')">＋ Add</button></span></div>
+    <div class="tbl-wrap" id="trk-recons" style="max-height:360px;"></div>
+  </div>
+</div>
+<div class="sec">
+  <div class="panel">
+    <div class="panel-hdr">OWLS Issue Log <span id="trk-sub-owlsLog"></span>
+      <span class="trk-btns"><button class="btn btn-x" onclick="addOwlsFromTracker()">＋ Add OWLS-flagged groups</button><button class="btn btn-x" onclick="trkToggleClosed('owlsLog')">Show / hide closed</button><button class="btn btn-x" onclick="trkAdd('owlsLog')">＋ Add</button></span></div>
+    <div class="tbl-wrap" id="trk-owlsLog" style="max-height:360px;"></div>
+  </div>
+</div>
+
+<div class="sec">
+  <div class="team-foot">
+    Notes, trackers and daily history are saved in this browser on this PC. Clearing browser data removes them, so make a backup regularly.
+    <button class="btn btn-o" onclick="backupTeam()">⬇ Backup team data</button>
+    <button class="btn btn-o" onclick="document.getElementById('fi-restore').click()">⬆ Restore backup</button>
+    <input type="file" id="fi-restore" accept=".json" onchange="restoreTeam(this.files[0]);this.value=''">
+  </div>
+</div>
+
+<datalist id="dl-groups"></datalist>
+<datalist id="dl-owners"></datalist>
+
+<!-- Note editor -->
+<div class="overlay note-modal" id="note-modal" onclick="if(event.target===this)closeNote()">
+  <div class="note-box">
+    <div class="note-h" id="note-title">Group</div>
+    <label>Owner<input type="text" id="note-owner" list="dl-owners"></label>
+    <label>Follow up on<input type="date" id="note-follow"></label>
+    <label>Note<textarea id="note-text" rows="5"></textarea></label>
+    <div class="note-meta" id="note-meta"></div>
+    <div class="note-actions">
+      <button class="btn btn-o" onclick="clearNote()">Clear note</button>
+      <button class="btn btn-o" onclick="closeNote()">Cancel</button>
+      <button class="btn btn-b" onclick="saveNote()">Save</button>
+    </div>
+  </div>
+</div>
