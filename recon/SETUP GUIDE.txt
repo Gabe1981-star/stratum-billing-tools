@@ -1,0 +1,156 @@
+================================================================
+  STRATUM BILLINGS RECON TOOL
+  Stratum Benefits (Pty) Ltd
+  SETUP GUIDE
+================================================================
+
+
+WHAT THIS TOOL DOES
+-------------------
+This tool compares the Stratum CRM member list against the EGS
+monthly payment schedule to identify:
+
+  - Members who were supposed to pay but didn't (Missing)
+  - Members who were paid for but should not have been (Overpaid)
+  - Members where the wrong amount was deducted (Wrong Amount)
+  - Members that matched correctly (Matched OK)
+
+It produces a colour-coded Excel workbook with 5 sheets ready
+for review and action.
+
+
+PREMIUM RATES USED
+------------------
+  Year 2024:  R 227 per member per month
+  Year 2025:  R 249 per member per month
+  Year 2026:  R 274 per member per month
+
+The tool automatically selects the correct rate based on the
+billing month in the payment schedule.
+
+
+WHAT YOU NEED BEFORE STARTING
+------------------------------
+1. Python 3.10 or later installed on your computer
+   - Download from: https://www.python.org/downloads/
+   - IMPORTANT: During installation, tick "Add Python to PATH"
+
+2. The Stratum CRM export file (CSV format)
+   - Semicolon-delimited ( ; separators, not commas)
+   - Latin-1 / ISO 8859-1 encoding
+   - Ask the CRM administrator to export in this format
+
+3. The EGS payment schedule for the month(s) you want to reconcile
+   - Excel file (.xlsx or .xls)
+   - Use the Stratum_Payment_Schedule_Template.xlsx if EGS needs
+     a standard format to follow
+
+
+HOW TO RUN THE TOOL
+--------------------
+1. Double-click "Start Recon Tool.bat"
+   - It will check Python is installed
+   - It will install the required packages (first run only)
+   - It will open the tool in your web browser automatically
+
+2. Upload the CRM export (CSV file)
+
+3. Upload the EGS payment schedule (Excel file)
+
+4. Click "Run Reconciliation"
+
+5. Review the results on screen
+
+6. Click "Download Stratum Billings Recon Results (Excel)" to save the
+   output workbook
+
+
+OUTPUT FILE STRUCTURE
+----------------------
+The downloaded Excel file contains 5 sheets:
+
+  Sheet 1 - Summary
+    High-level totals: Expected, Paid, Arrears, row counts
+    Suitable for sending to management
+
+  Sheet 2 - Full Detail
+    Every member row with all matching details and flags
+    Master working sheet
+
+  Sheet 3 - Discrepancies
+    Overpaid Inactive + Wrong Amount rows only
+    Used to prepare credit notes and corrections
+
+  Sheet 4 - Overpaid Inactive
+    Members paid for who are cancelled or suspended
+    Total overpaid shown at bottom
+    Use to request credits from EGS
+
+  Sheet 5 - Missing Members
+    Active members with no payment received
+    Total outstanding shown at bottom
+    Send to EGS Payroll to request missed deductions
+
+
+COLOUR KEY IN OUTPUT
+---------------------
+  GREEN  - Matched OK (correct member, correct amount)
+  BLUE   - Matched by ID Number (correct amount, ID used)
+  RED    - Overpaid Inactive (paid for cancelled member)
+  YELLOW - Missing Members (active, no payment)
+  ORANGE - Wrong Amount (matched but wrong premium)
+
+
+UNDERSTANDING THE MATCHING PROCESS
+------------------------------------
+Step 1 – Personnel Number Match
+  The tool first tries to match on the employee's Personnel
+  Number. This is the fastest and most reliable match.
+
+Step 2 – SA ID Number Fallback
+  If no Personnel Number match is found, the tool tries again
+  using the 13-digit SA ID number. The tool automatically
+  fixes the "scientific notation" problem where Excel converts
+  ID numbers like 8001011234567 into numbers like 8.00101E+12.
+
+
+TROUBLESHOOTING
+----------------
+Problem: "Python is not installed or not in PATH"
+Solution: Download Python from https://www.python.org/downloads/
+          During installation, tick "Add Python to PATH"
+
+Problem: Packages fail to install (corporate network / proxy)
+Solution: Contact your IT department to whitelist pypi.org
+          Or run on a personal machine with internet access
+
+Problem: CRM file fails to load
+Solution: Ensure the file is semicolon-delimited and saved in
+          Latin-1 encoding. Open the file in Notepad and check
+          the separator character.
+
+Problem: EGS schedule fails to load or columns not found
+Solution: Use the Stratum_Payment_Schedule_Template.xlsx
+          to standardise the EGS file format.
+          Headers must be in row 5.
+
+Problem: ID numbers are not matching
+Solution: In the EGS Excel file, select the ID Number column,
+          right-click > Format Cells > Text, then re-enter the
+          ID numbers. This prevents Excel from converting them
+          to scientific notation.
+
+Problem: Browser does not open automatically
+Solution: Open your browser manually and go to:
+          http://localhost:8501
+
+
+CONTACT
+--------
+For support with this tool, contact the Stratum Benefits
+Operations team at: gawie.pottas@stratumbenefits.co.za
+
+
+================================================================
+  Stratum Benefits (Pty) Ltd  |  Confidential  |  May 2026
+================================================================
