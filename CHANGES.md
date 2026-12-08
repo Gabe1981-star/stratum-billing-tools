@@ -1,5 +1,17 @@
 # Changes
 
+## December 2026 – Phase 3 usability
+
+### Recon Tool
+- **Run history.** Each run is saved (key columns only) to `Recon History\<EGS>\<date_time>.csv` next to the tool. The folder can be changed or saving switched off in the sidebar. These files contain member data and stay on the PC; they are never committed.
+- **Since the last run.** After a run the tool compares with the previous run for the same EGS and shows what was *Resolved* (missing premium now paid, with the Rand value recovered), *Changed*, *Still open*, *New issue* or *Not in this run*. The same list is in the Excel report on a **Since Last Run** sheet.
+
+### BOCC Dashboard
+- **Team notes per group** (📝 on each group row): note, owner and follow-up date, kept in the browser and exported in the Notes column.
+- **Changes since last load**: a daily snapshot is kept (14 days) and the dashboard lists groups that were released, became overdue, moved risk band, changed balance by a notable amount, or appeared/disappeared since the previous day.
+- **Query, Recon and OWLS trackers** replace the separate sheets in the .xlsm workbook; OWLS issues can be added straight from the tracker rows for the developer report.
+- **Backup / restore** of all team data to a JSON file, so notes survive a browser reset or move to another PC.
+
 ## December 2026 – Phase 1 accuracy fixes
 
 ### Recon Tool (`recon/recon_app.py`)

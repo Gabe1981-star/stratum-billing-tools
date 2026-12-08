@@ -108,3 +108,44 @@ def test_excel_export_builds(eng):
     r = eng.run_reconciliation(c, p, RATES)
     data = eng.export_to_excel(r, eng.build_period_summary(r), 'Test EGS')
     assert data[:2] == b'PK'
+
+
+# ── Run history (Phase 3) ─────────────────────────────────────────────────────
+def test_history_save_load_and_resolved(eng, tmp_path):
+    import datetime as dt
+    c = crm(eng, [('P1', '100', ID, 'A', 'Live', '2024-11-01', ''),
+                  ('P2', '200', '', 'B', 'Live', '2024-11-01', '')])
+    run1 = eng.run_reconciliation(c, pay(eng, [('2025-01', '200', '', 249), ('2025-02', '200', '', 249)]), RATES)
+    assert eng.latest_history(tmp_path, 'BCX Gap Cover') == (None, None)
+    eng.save_history(run1, tmp_path, 'BCX Gap Cover', when=dt.datetime(2026, 12, 1, 9, 0, 0))
+    label, prev = eng.latest_history(tmp_path, 'BCX Gap Cover')
+    assert label == '2026-12-01_090000'
+    assert (tmp_path / 'BCX_Gap_Cover').is_dir()
+
+    # P1 paid January (catch-up arrives); February still missing; P2 now gets a short payment
+    run2 = eng.run_reconciliation(c, pay(eng, [('2025-01', '100', ID, 249), ('2025-01', '200', '', 249),
+                                               ('2025-02', '200', '', 100)]), RATES)
+    ch = eng.compare_with_previous(run2, prev)
+    got = {(r.PolicyNumber, r.Period): r.Change for r in ch.itertuples()}
+    assert got[('P1', '2025-01')] == 'Resolved'
+    assert got[('P1', '2025-02')] == 'Still open'
+    assert got[('P2', '2025-02')] == 'New issue'
+    s = eng.summarise_changes(ch)
+    assert s['resolved'] == 1 and s['resolved_rand'] == 249
+    assert s['still_open'] == 1 and s['new'] == 1
+
+
+def test_history_newest_file_wins(eng, tmp_path):
+    import datetime as dt
+    c = crm(eng, [('P1', '100', ID, 'A', 'Live', '2024-11-01', '')])
+    r = eng.run_reconciliation(c, pay(eng, [('2025-01', '100', ID, 249)]), RATES)
+    eng.save_history(r, tmp_path, 'X', when=dt.datetime(2026, 1, 1))
+    eng.save_history(r, tmp_path, 'X', when=dt.datetime(2026, 3, 1))
+    assert eng.latest_history(tmp_path, 'X')[0] == '2026-03-01_000000'
+
+
+def test_compare_without_previous_is_empty(eng):
+    c = crm(eng, [('P1', '100', ID, 'A', 'Live', '2024-11-01', '')])
+    r = eng.run_reconciliation(c, pay(eng, [('2025-01', '100', ID, 249)]), RATES)
+    assert len(eng.compare_with_previous(r, None)) == 0
+    assert eng.summarise_changes(eng.compare_with_previous(r, None)) == {}

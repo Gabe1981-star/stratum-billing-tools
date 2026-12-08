@@ -598,6 +598,107 @@ def build_period_summary(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Run history – what changed since the last reconciliation for this EGS
+# ══════════════════════════════════════════════════════════════════════════════
+HISTORY_COLS = ['PolicyNumber', 'PersonnelNo', 'IDNumber', 'MemberName', 'Period', 'PeriodLabel',
+                'Flag', 'Expected_Premium', 'Amount_Paid', 'Variance']
+ISSUE_FLAGS = {'MISSING', 'OVERPAID_INACTIVE', 'WRONG_AMOUNT'}
+OK_FLAGS = {'MATCHED_OK', 'MATCHED_BY_ID', 'PAID_IN_ARREARS', 'CATCH_UP_PAYMENT'}
+
+
+def _safe_name(name: str) -> str:
+    return re.sub(r'[^A-Za-z0-9_-]+', '_', str(name or 'EGS')).strip('_') or 'EGS'
+
+
+def history_folder(base, egs_name):
+    import pathlib
+    return pathlib.Path(base) / _safe_name(egs_name)
+
+
+def latest_history(base, egs_name):
+    """Return (run_label, DataFrame) of the most recent saved run for this EGS, or (None, None)."""
+    folder = history_folder(base, egs_name)
+    if not folder.is_dir():
+        return None, None
+    files = sorted(folder.glob('*.csv'))
+    if not files:
+        return None, None
+    df = pd.read_csv(files[-1], dtype=str, keep_default_na=False)
+    for c in ('Expected_Premium', 'Amount_Paid', 'Variance'):
+        df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0.0)
+    return files[-1].stem, df
+
+
+def save_history(df, base, egs_name, when=None):
+    """Save the essential columns of this run as <base>/<EGS>/<YYYY-MM-DD_HHMMSS>.csv."""
+    import datetime as _dt
+    folder = history_folder(base, egs_name)
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = (when or _dt.datetime.now()).strftime('%Y-%m-%d_%H%M%S')
+    path = folder / f'{stamp}.csv'
+    df[[c for c in HISTORY_COLS if c in df.columns]].to_csv(path, index=False)
+    return path
+
+
+def _line_key(df):
+    pol = df['PolicyNumber'].astype(str).str.strip()
+    alt = df['PersonnelNo'].astype(str).str.strip().where(df['PersonnelNo'].astype(str).str.strip() != '',
+                                                          df['IDNumber'].astype(str).str.strip())
+    return pol.where(pol != '', 'NOCRM:' + alt) + '|' + df['Period'].astype(str)
+
+
+def compare_with_previous(cur: pd.DataFrame, prev: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compare this run with the previous run for the same EGS. Every line that was an issue
+    last time (Missing / Overpaid / Wrong Amount) is marked Resolved, Still open, Changed or
+    Not in this run; issues that are new this time are marked New issue.
+    """
+    if prev is None or len(prev) == 0 or len(cur) == 0:
+        return pd.DataFrame()
+    c = cur.copy(); c['_k'] = _line_key(c)
+    p = prev.copy(); p['_k'] = _line_key(p)
+    c_by = c.drop_duplicates('_k').set_index('_k')
+    out = []
+    p_issues = p[p['Flag'].isin(ISSUE_FLAGS)].drop_duplicates('_k')
+    for _, r in p_issues.iterrows():
+        now = c_by.loc[r['_k']] if r['_k'] in c_by.index else None
+        if now is None:
+            status, now_flag = 'Not in this run', ''
+        elif now['Flag'] in OK_FLAGS:
+            status, now_flag = 'Resolved', now['Flag']
+        elif now['Flag'] == r['Flag']:
+            status, now_flag = 'Still open', now['Flag']
+        else:
+            status, now_flag = 'Changed', now['Flag']
+        out.append({'Change': status, 'PolicyNumber': r['PolicyNumber'], 'PersonnelNo': r['PersonnelNo'],
+                    'MemberName': r['MemberName'], 'PeriodLabel': r['PeriodLabel'], 'Period': r['Period'],
+                    'Previous_Flag': r['Flag'], 'Current_Flag': now_flag,
+                    'Previous_Variance': float(r['Variance']),
+                    'Current_Variance': float(now['Variance']) if now is not None else 0.0})
+    p_issue_keys = set(p_issues['_k'])
+    for _, r in c[c['Flag'].isin(ISSUE_FLAGS) & ~c['_k'].isin(p_issue_keys)].iterrows():
+        out.append({'Change': 'New issue', 'PolicyNumber': r['PolicyNumber'], 'PersonnelNo': r['PersonnelNo'],
+                    'MemberName': r['MemberName'], 'PeriodLabel': r['PeriodLabel'], 'Period': r['Period'],
+                    'Previous_Flag': '', 'Current_Flag': r['Flag'],
+                    'Previous_Variance': 0.0, 'Current_Variance': float(r['Variance'])})
+    df = pd.DataFrame(out)
+    order = {'Resolved': 0, 'Changed': 1, 'Still open': 2, 'New issue': 3, 'Not in this run': 4}
+    return df.sort_values(['Change', 'Period', 'MemberName'], key=lambda s: s.map(order) if s.name == 'Change' else s).reset_index(drop=True)
+
+
+def summarise_changes(ch: pd.DataFrame) -> dict:
+    if ch is None or len(ch) == 0:
+        return {}
+    g = lambda k: ch[ch['Change'] == k]
+    return {
+        'resolved': len(g('Resolved')),
+        'resolved_rand': float(-g('Resolved')[g('Resolved')['Previous_Flag'] == 'MISSING']['Previous_Variance'].sum()),
+        'still_open': len(g('Still open')), 'changed': len(g('Changed')),
+        'new': len(g('New issue')), 'gone': len(g('Not in this run')),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Excel output builder
 # ══════════════════════════════════════════════════════════════════════════════
 def make_fill(hex_color):
@@ -802,7 +903,8 @@ DISPLAY_COLS = ['Period', 'PeriodLabel', 'PolicyNumber', 'PersonnelNo', 'IDNumbe
                 'Expected_Premium', 'Amount_Paid', 'Variance', 'Match_Type', 'Flag', 'Note']
 
 def export_to_excel(
-    df: pd.DataFrame, period_summary: pd.DataFrame, egs_name: str
+    df: pd.DataFrame, period_summary: pd.DataFrame, egs_name: str,
+    changes: pd.DataFrame = None, previous_label: str = None,
 ) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
@@ -859,6 +961,11 @@ def export_to_excel(
         ws5.cell(row=total_row, column=exp_col).number_format = '#,##0.00'
     else:
         ws5.cell(row=1, column=1).value = 'No missing members found.'
+
+    if changes is not None and len(changes) > 0:
+        ws6 = wb.create_sheet('Since Last Run')
+        write_sheet(ws6, changes.drop(columns=['Period']),
+                    f'{egs_name} – Changes since the run of {previous_label}')
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -976,6 +1083,13 @@ with st.sidebar:
         'Treat Cancelled / Suspended without a cancellation date as not active',
         value=True, help='When off, such policies count as active until the CRM date is fixed.')
     st.markdown('---')
+    st.markdown('### 🗂️ Run History')
+    import os as _os
+    save_runs = st.checkbox('Save each run and compare with the last one', value=True,
+                            help='Saves the result lines (including member names and ID numbers) as a CSV '
+                                 'on this PC, so the next run can show what was recovered.')
+    history_base = st.text_input('History folder', value=_os.path.join(_os.getcwd(), 'Recon History'))
+    st.markdown('---')
     st.markdown('### 🏷️ Flag Legend')
     st.markdown("""
 - 🟢 **MATCHED_OK** – Correct member, correct amount
@@ -1065,10 +1179,20 @@ if run_clicked or 'recon' in st.session_state:
             st.stop()
 
         period_summary = build_period_summary(result_df)
-        st.session_state['recon'] = (result_df, period_summary, egs_name)
+        changes, prev_label = pd.DataFrame(), None
+        if save_runs:
+            try:
+                prev_label, prev_df = latest_history(history_base, egs_name)
+                if prev_df is not None:
+                    changes = compare_with_previous(result_df, prev_df)
+                saved = save_history(result_df, history_base, egs_name)
+                st.caption(f'Run saved to {saved}')
+            except Exception as e:
+                st.warning(f'Could not read or save run history: {e}')
+        st.session_state['recon'] = (result_df, period_summary, egs_name, changes, prev_label)
     else:
         # Streamlit re-runs the script when Download is clicked; keep showing the last run.
-        result_df, period_summary, egs_name = st.session_state['recon']
+        result_df, period_summary, egs_name, changes, prev_label = st.session_state['recon']
         st.caption('Showing the last reconciliation run. Click Run Reconciliation to start a new one.')
 
     # ── KPI metrics ───────────────────────────────────────────────────────
@@ -1139,10 +1263,23 @@ if run_clicked or 'recon' in st.session_state:
         if len(miss):
             st.info(f'{len(miss):,} lines | Total outstanding: R {miss["Expected_Premium"].sum():,.2f}')
 
+    if changes is not None and len(changes) > 0:
+        st.markdown('---')
+        st.markdown(f'### 🔁 Since the last run ({prev_label.replace("_", " ")})')
+        sm = summarise_changes(changes)
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric('Resolved', f"{sm['resolved']:,}", help='Issues last time that are now paid / matched')
+        k2.metric('Missing premiums recovered', f"R {sm['resolved_rand']:,.0f}")
+        k3.metric('Still open', f"{sm['still_open'] + sm['changed']:,}")
+        k4.metric('New issues', f"{sm['new']:,}")
+        st.dataframe(changes.drop(columns=['Period']), use_container_width=True, height=320)
+    elif prev_label is None and save_runs:
+        st.info('This is the first saved run for this EGS. Next time, this page will show what was recovered.')
+
     st.markdown('---')
     st.markdown('### 💾 Download Results')
     with st.spinner('Generating formatted Excel workbook...'):
-        excel_bytes = export_to_excel(result_df, period_summary, egs_name)
+        excel_bytes = export_to_excel(result_df, period_summary, egs_name, changes, prev_label)
     st.download_button(
         label='⬇  Download Stratum Billings Recon Results (Excel)',
         data=excel_bytes,
