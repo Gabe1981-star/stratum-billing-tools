@@ -60,6 +60,11 @@ t("OWLS is a tag and does not mark sent", () => {
   assert.equal(C("Manual Released", "", "OWLS issue").owls, true);
   assert.equal(C("", "Bowlsworth group", "").owls, false);
 });
+t("annual billing is not due and never overdue", () => {
+  const r = C("No", "Annual Billing", ""); assert.equal(r.status, "Annual"); assert.equal(r.notDue, true); assert.equal(r.sent, false);
+  assert.equal(C("Annual Billing", "Annual Billing", "").status, "Annual");
+  assert.equal(C("Manual Released", "Annual Billing", "").status, "Manual");
+});
 t("every classification explains itself", () => {
   for (const args of [["Manual Released","",""],["No","",""],["x","",""],["","",""]]) assert.ok(C(...args).rule.length > 5);
 });
@@ -88,6 +93,7 @@ t("synthetic tracker end-to-end", () => {
     ["PG2","Manual Co","","anna","05th","","01st","","","Group Debit","","Manual Released","",""],
     ["PG3","Late Co","","ben","05th","","01st","","","Group Debit","","No","Will send manual",""],
     ["PG4","Owls Co","","ben","05th","","01st","","","Group Debit","","","Owls issues",""],
+    ["PG5","Annual Co","","ben","05th","","01st","","","Group Debit","","No","Annual Billing",""],
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([hdr, ...rows]), "Provisional Billings");
@@ -95,6 +101,7 @@ t("synthetic tracker end-to-end", () => {
   assert.equal(tr.get("PG1").provSent, true); assert.equal(tr.get("PG2").provManual, true);
   assert.equal(tr.get("PG3").provSent, false); assert.equal(tr.get("PG3").provOverdue, true);
   assert.equal(tr.get("PG4").hasOwls, true); assert.equal(tr.get("PG4").provSent, false);
+  assert.equal(tr.get("PG5").provOverdue, false); assert.equal(tr.get("PG5").provStatus, "Annual");
   api.ST.tracker = tr; api.ST.owls = null; api.joinAndRender();
   assert.match(els.get("period-warn").innerHTML, /in the past/);
 });

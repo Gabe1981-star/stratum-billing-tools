@@ -15,7 +15,8 @@
   - *Released*: Billing Released shows the checking-file text ("Template Report Checking (…): date"), a date, "Yes" or "released".
   - *Manual*: "manual" together with sent/released ("Manual Released", "Manual sent"). Counts as released. "Will send manual" does not.
   - *OWLS*: the word OWLS in Billing Released, Notes or the Manual/OWLS reason column – a system-issue tag, it does not mark a billing as sent.
-  - Other text in Billing Released (e.g. "Billing not pulling members details", "Annual Billing") is not counted as released and shows as **Check**.
+  - *Annual*: "Annual Billing" in Billing Released or Notes means **not due** – annual billings are released in December through a separate process outside the tracker, so they are never overdue and are left out of the progress totals.
+  - Other text in Billing Released (e.g. "Billing not pulling members details") is not counted as released and shows as **Check**.
 - Every classification has a **Rule Applied** explanation (tooltip on screen, column in the exports) and the export has a **Rules** sheet.
 - **Credit balances** are banded like outstanding balances (50–100% Medium, 101–200% High, over 201% Critical), labelled "(credit)".
 - Overdue lists flag "High Bal" by the % rule instead of the old R50,000 amount.

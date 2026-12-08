@@ -568,6 +568,7 @@ const RX_SYSTEM_RELEASE = /template report checking|^\\s*yes\\b|^\\s*\\d{{4}}[\\
 const RX_RELEASED_WORD = /\\breleased\\b/i;
 const RX_NOT_RELEASED = /\\bnot\\s+(yet\\s+)?released\\b|\\bready to release\\b/i;
 const RX_OWLS = /\\bowls\\b/i;
+const RX_ANNUAL = /\\bannual\\s+billing/i;
 
 function classifyRelease(releaseCell, notesRaw, reason) {{
   const isDate = releaseCell instanceof Date && !isNaN(releaseCell);
@@ -588,6 +589,10 @@ function classifyRelease(releaseCell, notesRaw, reason) {{
   let status;
   if (manual) status='Manual';
   else if (released) status='Released';
+  else if (RX_ANNUAL.test(rel) || RX_ANNUAL.test(notes) || RX_ANNUAL.test(why)) {{
+    // Annual billings are released in December through a separate process outside the tracker.
+    status='Annual'; rule='Not due: annual billing (released in December, separate process)';
+  }}
   else if (rel && !/^\\s*no\\b/i.test(rel)) {{ status='Check'; rule=`Not counted as released: Billing Released text not recognised ("${{short(rel)}}")`; }}
   else {{
     const combined=[notes,why].filter(Boolean).join(' | ');
@@ -595,7 +600,8 @@ function classifyRelease(releaseCell, notesRaw, reason) {{
     rule = rel ? `Not released: Billing Released says "${{short(rel)}}"` : 'Not released: Billing Released is blank';
   }}
   if (owls) rule += ' · OWLS issue noted';
-  return {{ released, manual, owls, sent, status, rule, release: rel }};
+  const notDue = status==='Annual';
+  return {{ released, manual, owls, sent, notDue, status, rule, release: rel }};
 }}
 
 // "07th" / "01st" / "15th"  ->  7 / 1 / 15
@@ -669,11 +675,11 @@ function readSheetStream(wb, sheetName, isFinal) {{
     const dueDay   = isFinal ? dayNum(row[COL.finDay]) : dayNum(row[COL.provDay]);
     const dueDate  = dueDateFor(dueDay, isFinal);
     const c        = classifyRelease(row[COL.release], notesRaw, reason);
-    const {{released, manual, owls, sent, status, rule, release}} = c;
-    const overdue  = !sent && dueDate && dueDate < TODAY;
+    const {{released, manual, owls, sent, notDue, status, rule, release}} = c;
+    const overdue  = !sent && !notDue && dueDate && dueDate < TODAY;
     map.set(id, {{
       id, name:str(row[COL.name]), spec:str(row[COL.spec]), pay:str(row[COL.pay]),
-      dueDay, dueDate, released, manual, owls, sent, overdue, status, rule,
+      dueDay, dueDate, released, manual, owls, sent, notDue, overdue, status, rule,
       release, notes: combined,
     }});
   }}
@@ -740,7 +746,7 @@ function parseTracker(wb, fileName, periodOverride) {{
       provManual  : !!(p && p.manual),
       provSent    : !!(p && p.sent),
       finalSent   : !!(f && f.sent),
-      criticalProvisional: !!(p && f && !p.sent && p.dueDate && f.dueDate && p.dueDate < TODAY && f.dueDate < TODAY),
+      criticalProvisional: !!(p && f && !p.sent && !p.notDue && p.dueDate && f.dueDate && p.dueDate < TODAY && f.dueDate < TODAY),
       isManual    : !!((p&&p.manual) || (f&&f.manual)),
       hasOwls     : !!((p&&p.owls)   || (f&&f.owls)),
       provStatus  : p ? p.status : '—',
@@ -1060,8 +1066,8 @@ function renderMix(tArr) {{
 
   // Provisional status mix
   const statusCnt = countBy(tArr, g=>g.provStatus||'Unknown');
-  const statusOrder = ['Released','In Progress','Manual','Check','Not Sent'];
-  const statusColors = {{'Released':'g','In Progress':'o','Manual':'a','Check':'a','Not Sent':'r'}};
+  const statusOrder = ['Released','In Progress','Manual','Check','Not Sent','Annual'];
+  const statusColors = {{'Released':'g','In Progress':'o','Manual':'a','Check':'a','Not Sent':'r','Annual':''}};
   renderBarChart('mix-status', statusOrder.map(s=>([s, statusCnt.get(s)||0, statusColors[s]||''])),
                  tArr.length);
 
@@ -1097,7 +1103,7 @@ function renderBarChart(elId, data, total) {{
 
 // ── Provisional / Final progress summaries ───────────────────────
 function progressStats(arr, key) {{   // key = 'prov' | 'final'
-  const items = arr.map(g=>g[key]).filter(Boolean);
+  const items = arr.map(g=>g[key]).filter(s=>s && !s.notDue);   // annual billings are not due this month
   const total = items.length;
   const released = items.filter(s=>s.sent).length;
   const manual   = items.filter(s=>s.manual && !s.released).length;
@@ -1503,6 +1509,7 @@ function rulesReport() {{
     ['Released','Billing Released (col L) shows the checking-file text, e.g. "Template Report Checking (StratumBillingsSummary): 2026/06/02", a date, "Yes", or the word "released".'],
     ['Manual','"manual" with sent/released in Billing Released, Notes or Manual/OWLS reason (e.g. "Manual Released", "Manual sent"). Counts as released. "Will send manual" does not.'],
     ['OWLS issue','The word "OWLS" in Billing Released, Notes or Manual/OWLS reason. A system-issue tag only; it does not mark the billing as sent.'],
+    ['Annual','"Annual Billing" in Billing Released or Notes. Not due: annual billings are released in December through a separate process outside the tracker. Never overdue.'],
     ['Check','Billing Released has text that is not a release (e.g. "Billing not pulling members details"). Treated as not released.'],
     ['Not Sent / In Progress','No release evidence. In Progress when Notes or the reason column has text.'],
     ['Provisional overdue','Not released and the provisional day (col E) in the tracker month has passed.'],
