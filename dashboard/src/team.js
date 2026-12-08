@@ -296,3 +296,85 @@ for (const fnName of ['renderGBStable', 'renderGBSLiveTable']) {
   if (typeof orig === 'function') globalThis[fnName] = function (...a) { orig(...a); decorateNotes(); };
 }
 renderTeam();
+
+// ── 5. Daily summary for email / Teams ────────────────────────────────
+const SUMMARY_TOP = 15;   // overdue groups listed by name
+function rand(n) { return 'R' + Math.round(n).toLocaleString('en-ZA'); }
+function buildSummary() {
+  const t = ST.tracker, o = ST.owls, j = ST.joined || [];
+  if (!t && !o) return '';
+  const tArr = t ? [...t.values()] : [];
+  const L = [];
+  const p = ST.period;
+  const month = p ? MONTHS[p.month].replace(/^./, c => c.toUpperCase()) + ' ' + p.year : '';
+  L.push(`BOCC daily summary – ${TODAY.toLocaleDateString('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`);
+  if (month) L.push(`Tracker month: ${month}`);
+  L.push('');
+  if (t) {
+    const cnt = f => tArr.filter(f).length;
+    const provT = cnt(g => g.prov), provS = cnt(g => g.provSent), finT = cnt(g => g.final), finS = cnt(g => g.finalSent);
+    const pct = (a, b) => b ? ` (${Math.round(100 * a / b)}%)` : '';
+    L.push(`Groups on the tracker: ${fmt(tArr.length)}`);
+    L.push(`Provisionals released: ${fmt(provS)} of ${fmt(provT)}${pct(provS, provT)} · overdue ${fmt(cnt(g => g.provOverdue))} · critical ${fmt(cnt(g => g.criticalProvisional))}`);
+    L.push(`Finals released: ${fmt(finS)} of ${fmt(finT)}${pct(finS, finT)} · overdue ${fmt(cnt(g => g.finalOverdue))}`);
+    L.push(`Released manually: ${fmt(cnt(g => g.isManual))} · OWLS issues: ${fmt(cnt(g => g.hasOwls))}`);
+  }
+  if (o) {
+    const hi = j.filter(g => riskScore(g) >= 2).length;
+    L.push(`Balances at Medium risk or higher: ${fmt(hi)} · net outstanding ${rand(j.reduce((s, g) => s + g.outstanding, 0))}`);
+  }
+  const c = ST.exp_changes;
+  if (c) {
+    L.push('');
+    L.push(`Since ${c.prevDay}: ${c.released.length} newly released · ${c.overdue.length} newly overdue · ${c.risk.length} moved to a higher risk band · ${c.balance.length} balance moves`);
+  }
+  if (t) {
+    const od = tArr.filter(g => g.provOverdue || g.finalOverdue)
+      .map(g => ({ g, due: Math.min(...[g.provOverdue && g.prov.dueDate, g.finalOverdue && g.final.dueDate].filter(Boolean).map(Number)) }))
+      .sort((a, b) => a.due - b.due);
+    if (od.length) {
+      const bySpec = {};
+      for (const { g } of od) { const s = g.specialist || '(unassigned)'; bySpec[s] = (bySpec[s] || 0) + 1; }
+      L.push('');
+      L.push('Overdue by specialist: ' + Object.entries(bySpec).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${n}`).join(', '));
+      L.push('');
+      L.push(`Oldest overdue${od.length > SUMMARY_TOP ? ` (first ${SUMMARY_TOP} of ${od.length})` : ''}:`);
+      for (const { g, due } of od.slice(0, SUMMARY_TOP)) {
+        const what = [g.provOverdue && 'provisional', g.finalOverdue && 'final'].filter(Boolean).join(' + ');
+        const note = teamNote(g.id);
+        L.push(`- ${g.name} (${g.specialist || 'unassigned'}): ${what}, due ${isoDay(due)}${note ? ' – ' + note.replace(/\s+/g, ' ').slice(0, 80) : ''}`);
+      }
+    }
+  }
+  const follow = Object.entries(TEAM.notes).filter(([, n]) => n.follow && n.follow <= TODAY_ISO).sort((a, b) => a[1].follow.localeCompare(b[1].follow));
+  if (follow.length) {
+    L.push('');
+    L.push('Follow-ups due:');
+    for (const [id, n] of follow.slice(0, SUMMARY_TOP)) L.push(`- ${groupName(id)}${n.owner ? ' (' + n.owner + ')' : ''}: ${n.follow}${n.note ? ' – ' + n.note.replace(/\s+/g, ' ').slice(0, 80) : ''}`);
+  }
+  const openCount = name => (TEAM[name] || []).filter(r => !TRACKERS[name].closed(r)).length;
+  const q = openCount('queries'), r = openCount('recons'), w = openCount('owlsLog');
+  if (q || r || w) { L.push(''); L.push(`Open items: ${q} queries · ${r} recons · ${w} OWLS issues`); }
+  return L.join('\n');
+}
+function openSummary() {
+  document.getElementById('summary-text').value = buildSummary();
+  document.getElementById('summary-copied').textContent = '';
+  document.getElementById('summary-modal').classList.add('on');
+}
+function closeSummary() { document.getElementById('summary-modal').classList.remove('on'); }
+async function copySummary() {
+  const ta = document.getElementById('summary-text'), msg = document.getElementById('summary-copied');
+  try { await navigator.clipboard.writeText(ta.value); }
+  catch (e) { ta.select(); document.execCommand('copy'); }
+  msg.textContent = 'Copied – paste it into Outlook or Teams.';
+}
+(function addSummaryButton() {
+  const exp = document.getElementById('export-all'); if (!exp || !exp.parentNode || document.querySelector('#copy-summary')) return;
+  const b = document.createElement('button');
+  b.className = 'btn btn-o'; b.id = 'copy-summary'; b.textContent = '📋 Copy summary'; b.disabled = true;
+  b.onclick = openSummary; b.title = 'Daily summary text to paste into an email or Teams message';
+  exp.parentNode.insertBefore(b, exp); exp.style.marginLeft = '8px'; b.style.marginLeft = 'auto';
+})();
+const _renderAll2 = renderAll;
+renderAll = function () { _renderAll2(); const b = document.getElementById('copy-summary'); if (b) b.disabled = !(ST.tracker || ST.owls); };

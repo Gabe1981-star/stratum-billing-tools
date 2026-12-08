@@ -56,3 +56,17 @@
     </div>
   </div>
 </div>
+
+<!-- Daily summary -->
+<div class="overlay note-modal" id="summary-modal" onclick="if(event.target===this)closeSummary()">
+  <div class="note-box" style="width:min(760px,94vw)">
+    <div class="note-h">Daily summary</div>
+    <div class="note-meta">Check or edit the text, then copy it into an email or Teams message.</div>
+    <textarea id="summary-text" rows="20" style="display:block;width:100%;margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px;font:12px/1.45 Consolas,monospace;color:var(--ink)"></textarea>
+    <div class="note-actions">
+      <span class="note-meta" id="summary-copied" style="margin-right:auto"></span>
+      <button class="btn btn-o" onclick="closeSummary()">Close</button>
+      <button class="btn btn-b" onclick="copySummary()">📋 Copy</button>
+    </div>
+  </div>
+</div>

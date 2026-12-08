@@ -10,6 +10,7 @@
 - **Team notes per group** (📝 on each group row): note, owner and follow-up date, kept in the browser and exported in the Notes column.
 - **Changes since last load**: a daily snapshot is kept (14 days) and the dashboard lists groups that were released, became overdue, moved risk band, changed balance by a notable amount, or appeared/disappeared since the previous day.
 - **Query, Recon and OWLS trackers** replace the separate sheets in the .xlsm workbook; OWLS issues can be added straight from the tracker rows for the developer report.
+- **📋 Copy summary** (next to Export): after uploading the reports, opens the day's summary – release progress, overdue counts by specialist, the oldest overdue groups with their notes, changes since yesterday, follow-ups due and open tracker items – ready to edit and paste into Outlook or Teams. Nothing is sent automatically; reports are still uploaded by hand (no scheduling, decided 8 Dec).
 - **Backup / restore** of all team data to a JSON file, so notes survive a browser reset or move to another PC.
 
 ## December 2026 – Phase 1 accuracy fixes

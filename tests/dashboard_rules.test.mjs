@@ -22,7 +22,7 @@ export function loadDashboard(htmlPath) {
   vm.runInContext(`${scripts.at(-1)}\n;globalThis.__t={ST,parseTracker,parseOWLSxlsx,joinAndRender,riskOf,riskLevel,riskScore,dayNum:typeof dayNum!=='undefined'?dayNum:null,classifyRelease:typeof classifyRelease!=='undefined'?classifyRelease:null,trackerPeriod,rulesReport:typeof rulesReport!=='undefined'?rulesReport:null,
     getTeam:typeof TEAM!=='undefined'?()=>TEAM:null,teamReports:typeof teamReports!=='undefined'?teamReports:null,
     trkAdd:typeof trkAdd!=='undefined'?trkAdd:null,computeChanges:typeof computeChanges!=='undefined'?computeChanges:null,
-    addOwlsFromTracker:typeof addOwlsFromTracker!=='undefined'?addOwlsFromTracker:null,saveStore:typeof saveStore!=='undefined'?saveStore:null,
+    addOwlsFromTracker:typeof addOwlsFromTracker!=='undefined'?addOwlsFromTracker:null,saveStore:typeof saveStore!=='undefined'?saveStore:null,buildSummary:typeof buildSummary!=='undefined'?buildSummary:null,
     actionsReport,overdueReport,gbsReport,parseOWLSxlsx};`, ctx);
   return { api: ctx.__t, XLSX: ctx.XLSX, els, mem, ctx };
 }
@@ -144,6 +144,13 @@ t("team layer: notes, changes since last load, trackers, exports", () => {
   assert.equal(sheets.join("|"), "Changes|Team Notes|Query Tracker|Recon Tracker|OWLS Issue Log");
   for (const r of api.teamReports()) assert.equal(r.headers.at(-1), "Notes");
   assert.ok(mem["bocc.team.v1"].includes("Called HR"));   // persisted
+  // daily summary text
+  T.notes.PG2.follow = "2000-01-02";
+  const sum = api.buildSummary();
+  assert.match(sum, /^BOCC daily summary/); assert.match(sum, /Tracker month: December 2026/);
+  assert.match(sum, /Provisionals released: 1 of 2/); assert.match(sum, /Since 2000-01-01: 1 newly released/);
+  assert.match(sum, /Follow-ups due:\n- Two Co \(ben\): 2000-01-02 – Called HR, waiting/);
+  assert.match(sum, /Open items: 1 queries · 0 recons · 1 OWLS issues/);
 });
 
 if (trackerPath && owlsPath) {
