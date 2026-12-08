@@ -9,7 +9,10 @@ from reportlab.platypus import (
     ListFlowable, ListItem, HRFlowable, KeepTogether, Flowable
 )
 
-OUT = r"D:\Stratum Billings\Recon Tool\dist\Stratum_Billings_Recon_Tool\Stratum Billings Recon Tool - User Guide.pdf"
+import os, sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    _HERE, "dist", "Stratum_Billings_Recon_Tool", "Stratum Billings Recon Tool - User Guide.pdf")
 
 # ── Stratum brand palette (Billings → orange accent, dark-grey ink) ──────────
 DARK_BLUE  = colors.HexColor("#3D3935")   # Stratum Dark Grey (ink / headers)
@@ -22,6 +25,7 @@ CYAN       = colors.HexColor("#C4E6F3")   # pastel cyan         → MATCHED_BY_I
 RED        = colors.HexColor("#FCD3C1")   # pastel red          → OVERPAID
 ORANGE     = colors.HexColor("#FDD6BB")   # pastel orange       → WRONG_AMOUNT
 YELLOW     = colors.HexColor("#FFF5C0")   # pastel yellow       → MISSING
+LILAC      = colors.HexColor("#E3DDF0")   # pastel lilac        → CATCH_UP / PAID_IN_ARREARS
 GREY       = colors.HexColor("#7C878E")   # Stratum Light Grey (secondary text)
 PAPER      = colors.HexColor("#FBFAF8")   # warm paper
 
@@ -202,7 +206,8 @@ def build():
     # ── Premium rates ─────────────────────────────────────────────────────────
     S.append(Paragraph("Premium rates applied", H1))
     S.append(Paragraph(
-        "The correct rate is applied automatically for each billing month, based on its year:", BODY))
+        "One rate per year is applied to each billing month, based on its year. The rates are "
+        "pre-filled in the <b>Premium Rates</b> panel on the left and can be changed before you run:", BODY))
     S.append(info_table([
         ["Year", "Premium per member / month"],
         ["2024", "R 227"],
@@ -221,7 +226,16 @@ def build():
         ListItem(Paragraph("Finds the payment in <b>that month’s</b> schedule — first by "
                            "<b>Personnel Number</b>, then by <b>13-digit SA ID number</b>.", BULLET)),
         ListItem(Paragraph("Flags the line as matched, wrong amount, missing, or overpaid/inactive.", BULLET)),
+        ListItem(Paragraph("<b>Live policies are matched first.</b> If a member has an old cancelled policy and a "
+                           "new live one, the payment is matched to the live policy.", BULLET)),
+        ListItem(Paragraph("<b>Catch-up payments</b> (one payment that also covers earlier missed months, e.g. "
+                           "R476 = R227 + R249) are matched to those months instead of showing as Missing "
+                           "and Wrong Amount.", BULLET)),
     ], bulletType='bullet', leftIndent=14, bulletColor=MID_BLUE))
+    S.append(Paragraph(
+        "<b>Cancelled or Suspended without a cancellation date:</b> by default the policy is treated as not "
+        "active and the line gets a note asking for the CRM date to be captured. You can switch this off in "
+        "the <b>Options</b> panel. Dates such as 03/04/2025 are read day-first (3 April 2025).", BODY))
     S.append(Paragraph(
         "The ID-number step automatically corrects Excel’s “scientific notation” problem "
         "(e.g. 8.00101E+12), and “Grand Total” rows in the schedules are ignored so monthly "
@@ -235,6 +249,8 @@ def build():
         ["OVERPAID_INACTIVE", "Payment received for a cancelled / not-active member", RED],
         ["MISSING", "Active member with no payment that month", YELLOW],
         ["WRONG_AMOUNT", "Matched, but the premium amount is wrong", ORANGE],
+        ["CATCH_UP_PAYMENT", "Payment that also covers earlier missed months (see the Note column)", LILAC],
+        ["PAID_IN_ARREARS", "A missed month that was paid later by a catch-up payment", LILAC],
     ]
     data = [[Paragraph("<b>Flag</b>", ParagraphStyle('h',parent=CELL,textColor=colors.white)),
              Paragraph("<b>Meaning</b>", ParagraphStyle('h',parent=CELL,textColor=colors.white))]]
@@ -257,7 +273,8 @@ def build():
         ["Sheet", "What it contains"],
         ["1. Summary", "High-level totals (expected, paid, arrears) and flag counts for the whole period. Suitable for management."],
         ["2. By Month", "Expected vs paid vs arrears for <b>each billing month</b>, plus a flag count per month. Use this to sanity-check monthly totals."],
-        ["3. Full Detail", "Every policy × every month — the complete working sheet with all flags."],
+        ["3. Full Detail", "Every policy × every month — the complete working sheet with all flags. "
+         "The <b>Note</b> column explains catch-ups, CRM data checks and payments not found in the CRM."],
         ["4. Discrepancies", "Overpaid/Inactive + Wrong Amount lines only. Used to prepare credits and corrections."],
         ["5. Overpaid Inactive", "Payments made for cancelled / not-active members. Total shown at the bottom — request credits from EGS."],
         ["6. Missing Members", "Active members with no payment in a month. Total shown at the bottom — send to EGS Payroll."],
@@ -277,6 +294,11 @@ def build():
          "does not convert them to scientific notation."],
         ["Monthly paid looks too high / doubled",
          "Ensure each sheet’s only summary row is a labelled “Grand Total” — the tool removes those automatically."],
+        ["A line says “no cancellation date”",
+         "The CRM status is Cancelled/Suspended but no cancellation date is captured. Add the date in the CRM "
+         "and re-run, so the correct months are expected."],
+        ["Results disappear",
+         "Results now stay on screen after Download. Clicking <b>Run Reconciliation</b> again starts a new run."],
         ["CRM columns not found",
          "Confirm the export includes Personnel/Employee code, ID Number, Status, Inception Date and Cancellation Date columns."],
     ], [50*mm, doc.width-50*mm]))
@@ -287,7 +309,7 @@ def build():
     S.append(Paragraph(
         "For support with this tool, contact the Stratum Benefits Operations team: "
         "<b>gawie.pottas@stratumbenefits.co.za</b>", SMALL))
-    S.append(Paragraph("Stratum Benefits (Pty) Ltd  |  Confidential  |  June 2026", SMALL))
+    S.append(Paragraph("Stratum Benefits (Pty) Ltd  |  Confidential  |  December 2026", SMALL))
 
     doc.build(S)
     print("PDF written:", OUT)
